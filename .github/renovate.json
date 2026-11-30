@@ -38,15 +38,6 @@
       "groupName": null
     },
     {
-      "description": "Do not update Dockerfiles for release-6.5 and lower image paths",
-      "matchFileNames": [
-        "dockerfiles/bases/**/release-6.5.Dockerfile",
-        "dockerfiles/products/**/~6.5.12/**",
-        "dockerfiles/products/**/lt6.5.12/**"
-      ],
-      "enabled": false
-    },
-    {
       "matchUpdateTypes": [
         "major",
         "minor"
@@ -80,16 +71,27 @@
       ]
     },
     {
-      "description": "Base images are tagged with a semver-compatible tag converted from git describe (e.g. v2026.11.27-2.ge5c763a). The date-based major counts as a regular refresh and the distance/sha parses as a prerelease, so re-enable major updates and allow prereleases, grouped in one PR.",
+      "description": "Base images are tagged from git describe (e.g. v2026.11.27-2.ge5c763a). The docker datasource defaults to `docker` versioning, which treats everything after '-' as a compatibility suffix (like -alpine) and requires an identical suffix in isCompatible(), so a v1.12.6 pin never sees these tags as updates. Parse them as semver instead: the distance/sha becomes a valid prerelease. maxMajorIncrement is lifted because the major is the date (1 -> 2026) and exceeds the default guard of 500. Grouped in one PR.",
       "matchDatasources": [
         "docker"
       ],
       "matchDepNames": [
         "/^ghcr\\.io/pingcap-qe/bases//"
       ],
+      "versioning": "semver",
+      "maxMajorIncrement": 0,
       "enabled": true,
       "ignoreUnstable": false,
       "groupName": "pingcap base images"
+    },
+    {
+      "description": "Do not update Dockerfiles for release-6.5 and lower image paths. Keep this rule last: it is file-scoped and must override the depName-scoped rules above (they enable updates for everything under ghcr.io/pingcap-qe/bases//).",
+      "matchFileNames": [
+        "dockerfiles/bases/**/release-6.5.Dockerfile",
+        "dockerfiles/products/**/~6.5.12/**",
+        "dockerfiles/products/**/lt6.5.12/**"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
