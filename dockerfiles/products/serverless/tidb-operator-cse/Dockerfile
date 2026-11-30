@@ -1,4 +1,4 @@
-FROM ghcr.io/pingcap-qe/bases/pingcap-base:v1.12.6@sha256:047091400d8a700fd3c51bd441cb5cc4436493e1d2e4a9335e7becb51665d51f
+FROM ghcr.io/pingcap-qe/bases/pingcap-base:v2026.11.29-2.g868274e
 RUN dnf install -y tzdata bind-utils && dnf clean all
 ARG TARGETARCH
 COPY bin/${TARGETARCH}/tidb-scheduler /usr/local/bin/tidb-scheduler

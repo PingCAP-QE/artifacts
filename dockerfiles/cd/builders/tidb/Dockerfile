@@ -41,7 +41,7 @@ RUN GOPROXY=${GOPROXY} make server -C /ws
 RUN /ws/bin/tidb-server -V
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/tidb-base:v1.12.6
+FROM ghcr.io/pingcap-qe/bases/tidb-base:v2026.11.29-2.g868274e
 COPY --from=building /ws/bin/tidb-server /tidb-server
 
 WORKDIR /

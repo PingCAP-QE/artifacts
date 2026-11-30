@@ -38,7 +38,7 @@ RUN CARGO_NET_GIT_FETCH_WITH_CLI=true make release -c /ws
 RUN mkdir -p /ws/output && mv /ws/target/release/tici-server /ws/output && /ws/output/tici-server --version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/pingcap-base:v1.12.6
+FROM ghcr.io/pingcap-qe/bases/pingcap-base:v2026.11.29-2.g868274e
 COPY --from=building /ws/output/tici-server /tici-server
 
 ENTRYPOINT ["/tici-server"]
