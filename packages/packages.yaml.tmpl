@@ -2169,10 +2169,16 @@ components:
                   mkdir -p outputs/tiflash/binaries
                   mv release-linux-llvm/tiflash outputs/tiflash/binaries/tiflash
                   mv release-linux-llvm/tiflash-columnar outputs/tiflash/binaries/tiflash-columnar
-                  # Pinned to an artifacts release tag instead of main: this runs inside the
-                  # tiflash checkout, which has no artifacts tree to copy from. Renovate bumps
-                  # the tag (see .github/renovate.json).
-                  wget -O outputs/tiflash/tiflash https://cdn.jsdelivr.net/gh/PingCAP-QE/artifacts@v2026.11.29/dockerfiles/products/tiflash/tiflash-wrapper
+                  # This runs inside the tiflash checkout, which has no artifacts tree to copy
+                  # from, so the wrapper is fetched by commit SHA (immutable, reviewed) and then
+                  # checked against the digest recorded in this file. The wrapper becomes the
+                  # image ENTRYPOINT and the TiUP entrypoint, so an unverified fetch would hand
+                  # PID 1 of every shipped image to whoever controls the served bytes.
+                  # Changing the wrapper means bumping both the SHA and the digest below.
+                  wrapper_sha=b0aa287a4b6f24559b4f7c9994c72ca0de0af9b3
+                  wrapper_sha256=4214e2309891ab03d486fbd37bebc0c09cab750c19f44459b61e185cd26be57d
+                  wget -O outputs/tiflash/tiflash "https://cdn.jsdelivr.net/gh/PingCAP-QE/artifacts@${wrapper_sha}/dockerfiles/products/tiflash/tiflash-wrapper"
+                  echo "${wrapper_sha256}  outputs/tiflash/tiflash" | sha256sum -c -
                 else
                   # Legacy build produces only the tiflash directory.
                   mv release-linux-llvm/tiflash outputs/tiflash
