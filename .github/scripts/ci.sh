@@ -391,6 +391,7 @@ function test_gen_package_images_script() {
         "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/kafka-consumer"
         "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/pulsar-consumer"
         "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/storage-consumer"
+        "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/consumer"
     )
     local ticdc_versions="v8.5.4 v9.0.0"
     for version in $ticdc_versions; do
