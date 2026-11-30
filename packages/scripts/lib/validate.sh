@@ -147,17 +147,20 @@ assert_src_url() {
 : "${ALLOWED_TIUP_MIRROR_PLAINTEXT:=tiup.pingcap.net:8987 tiup.pingcap.net:8988}"
 assert_tiup_mirror() {
     local mirror="$1"
-    local rest host allowed
+    local rest allowed
     [ "$mirror" = "--reset" ] && return 0
     case "$mirror" in
     *..*) _validate_fail tiup_mirror "$mirror" ;;
     esac
     if [[ "$mirror" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
         rest="${mirror#https://}"
-        host="${rest%%/*}"
-        host="${host%%:*}"
+        rest="${rest%%/*}"
         for allowed in $ALLOWED_TIUP_MIRROR_HOSTS; do
-            [ "$host" = "$allowed" ] && return 0
+            # The whole host[:port] has to match: an allowlisted name on another
+            # port is a different origin. The default TLS port stays accepted
+            # for an entry that names no port.
+            [ "$rest" = "$allowed" ] && return 0
+            [ "${rest%:443}" != "$rest" ] && [ "${rest%:443}" = "$allowed" ] && return 0
         done
         _validate_fail tiup_mirror "$mirror" "host not in ALLOWED_TIUP_MIRROR_HOSTS ('$ALLOWED_TIUP_MIRROR_HOSTS')"
     fi
