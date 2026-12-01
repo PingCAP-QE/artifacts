@@ -3134,7 +3134,7 @@ components:
               arch: amd64
               script: |-
                 # Build unified consumer when Makefile defines it, otherwise legacy consumers.
-                if grep -q '^consumer:' Makefile; then
+                if [ -f Makefile ] && grep -q '^consumer:' Makefile; then
                   make consumer
                 else
                   make kafka_consumer pulsar_consumer storage_consumer
