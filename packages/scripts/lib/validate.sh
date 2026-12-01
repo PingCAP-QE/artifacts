@@ -140,6 +140,22 @@ assert_tiup_mirror() {
     _validate_fail tiup_mirror "$mirror"
 }
 
+# `when` is only honored for image artifacts. A file artifact carrying it would
+# be generated unconditionally, so fail at generation time instead of silently
+# ignoring the condition.
+reject_non_image_when() {
+    local router_file="$1"
+    local count
+    count="$(yq '[.artifacts[] | select((.when // "") != "" and .type != "image")] | length' "$router_file")" || {
+        echo "❌ Failed to evaluate artifact field 'when' in $router_file." >&2
+        exit 1
+    }
+    [ "$count" -eq 0 ] || {
+        echo "❌ Artifact field 'when' is only supported on image artifacts." >&2
+        exit 1
+    }
+}
+
 # Output file for a generated script. The generator truncates this path before
 # writing, so a value that escapes through ".." or points at a non-script file
 # lets the caller destroy something else. Accepted: a plain "*.sh" file name, or

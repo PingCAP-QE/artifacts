@@ -3134,7 +3134,7 @@ components:
               arch: amd64
               script: |-
                 # Build unified consumer when Makefile defines it, otherwise legacy consumers.
-                if [ -f Makefile ] && grep -q '^consumer:' Makefile; then
+                if [ -f Makefile ] && grep -q '^consumer[[:space:]]*:' Makefile; then
                   make consumer
                 else
                   make kafka_consumer pulsar_consumer storage_consumer
@@ -3161,7 +3161,7 @@ components:
               - { name: cdc, src: { path: bin/cdc } }
           - name: testing container image - kafka-consumer
             if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
-            when: "! grep -q '^consumer:' Makefile"
+            when: "! grep -q '^consumer[[:space:]]*:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/kafka-consumer"
@@ -3170,7 +3170,7 @@ components:
               - { name: cdc_kafka_consumer, src: { path: bin/cdc_kafka_consumer } }
           - name: testing container image - pulsar-consumer
             if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
-            when: "! grep -q '^consumer:' Makefile"
+            when: "! grep -q '^consumer[[:space:]]*:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/pulsar-consumer"
@@ -3179,7 +3179,7 @@ components:
               - { name: cdc_pulsar_consumer, src: { path: bin/cdc_pulsar_consumer } }
           - name: testing container image - storage-consumer
             if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
-            when: "! grep -q '^consumer:' Makefile"
+            when: "! grep -q '^consumer[[:space:]]*:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/storage-consumer"
@@ -3188,7 +3188,7 @@ components:
               - { name: cdc_storage_consumer, src: { path: bin/cdc_storage_consumer } }
           - name: testing container image - consumer
             if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
-            when: "grep -q '^consumer:' Makefile"
+            when: "grep -q '^consumer[[:space:]]*:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/consumer"

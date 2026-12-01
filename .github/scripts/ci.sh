@@ -617,7 +617,7 @@ function test_ticdc_dynamic_consumer_images() {
         echo "❌ generated ticdc artifact script is missing 'make cdc'"
         exit 1
     }
-    grep -qF -- "grep -q '^consumer:' Makefile" "$artifact_script" || {
+    grep -qF -- "grep -q '^consumer[[:space:]]*:' Makefile" "$artifact_script" || {
         echo "❌ generated ticdc artifact script is missing Makefile consumer routing"
         exit 1
     }
@@ -645,7 +645,11 @@ FAKE_ORAS
 #!/bin/sh
 printf '%s\n' "$*" >> "$CRANE_CALLS_FILE"
 FAKE_CRANE
-    chmod +x "$tmp/fakes/kaniko" "$tmp/fakes/oras" "$tmp/fakes/crane"
+    cat > "$tmp/fakes/make" <<'FAKE_MAKE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MAKE_CALLS_FILE"
+FAKE_MAKE
+    chmod +x "$tmp/fakes/kaniko" "$tmp/fakes/oras" "$tmp/fakes/crane" "$tmp/fakes/make"
 
     # Case 1: repo Makefile defines `consumer:` and ships only cdc + cdc_consumer.
     cat > "$tmp/src-unified/Makefile" <<'MAKEFILE'
@@ -679,6 +683,19 @@ MAKEFILE
         exit 1
     fi
 
+    echo -en "[📃💿] ticdc unified consumer build step:\t"
+    (
+        cd "$tmp/src-unified" || exit 1
+        PATH="$tmp/fakes:$PATH" MAKE_CALLS_FILE="$tmp/make-unified.txt" \
+            "$artifact_script" -w "$tmp/ws-unified-build" -b > /dev/null
+    )
+    if [ "$(cat "$tmp/make-unified.txt")" != "$(printf '%s\n' cdc consumer)" ]; then
+        echo "❌ unexpected make targets for unified Makefile:"
+        cat "$tmp/make-unified.txt"
+        exit 1
+    fi
+    echo "✅ executed only cdc + consumer"
+
     (
         cd "$tmp/no-makefile" || exit 1
         PATH="$tmp/fakes:$PATH" ORAS_CALLS_FILE="$tmp/oras-unified.txt" \
@@ -698,11 +715,46 @@ MAKEFILE
     fi
     echo "✅ built and tagged only image + test-images/consumer"
 
+    # Case 1b: a spaced `consumer :` target is still the unified consumer.
+    mkdir -p "$tmp/src-spaced/bin"
+    cat > "$tmp/src-spaced/Makefile" <<'MAKEFILE'
+cdc:
+	@true
+consumer :
+	@true
+MAKEFILE
+    : > "$tmp/src-spaced/bin/cdc"
+    : > "$tmp/src-spaced/bin/cdc_consumer"
+
+    echo -en "[📃💿] ticdc spaced consumer target:\t"
+    (
+        cd "$tmp/src-spaced" || exit 1
+        KANIKO_DESTS_FILE="$tmp/dests-spaced.txt" \
+            sh "$image_script" -w "$tmp/ws-spaced" -k "$tmp/fakes/kaniko" -o "$tmp/result-spaced.yaml" > /dev/null
+        PATH="$tmp/fakes:$PATH" MAKE_CALLS_FILE="$tmp/make-spaced.txt" \
+            "$artifact_script" -w "$tmp/ws-spaced-build" -b > /dev/null
+    )
+    if [ "$(cat "$tmp/dests-spaced.txt")" != "$expected_unified" ]; then
+        echo "❌ unexpected repos built for spaced consumer target:"
+        cat "$tmp/dests-spaced.txt"
+        exit 1
+    fi
+    if [ "$(cat "$tmp/make-spaced.txt")" != "$(printf '%s\n' cdc consumer)" ]; then
+        echo "❌ unexpected make targets for spaced consumer target:"
+        cat "$tmp/make-spaced.txt"
+        exit 1
+    fi
+    echo "✅ treated 'consumer :' as the unified target"
+
     # Case 2: legacy repo Makefile without `consumer:`, shipping legacy consumer binaries.
     cat > "$tmp/src-legacy/Makefile" <<'MAKEFILE'
 cdc:
 	@true
 kafka_consumer:
+	@true
+pulsar_consumer:
+	@true
+storage_consumer:
 	@true
 MAKEFILE
     : > "$tmp/src-legacy/bin/cdc"
@@ -733,6 +785,19 @@ MAKEFILE
         cat "$tmp/result-legacy.yaml"
         exit 1
     fi
+
+    echo -en "[📃💿] ticdc legacy consumer build step:\t"
+    (
+        cd "$tmp/src-legacy" || exit 1
+        PATH="$tmp/fakes:$PATH" MAKE_CALLS_FILE="$tmp/make-legacy.txt" \
+            "$artifact_script" -w "$tmp/ws-legacy-build" -b > /dev/null
+    )
+    if [ "$(cat "$tmp/make-legacy.txt")" != "$(printf '%s\n' cdc 'kafka_consumer pulsar_consumer storage_consumer')" ]; then
+        echo "❌ unexpected make targets for legacy Makefile:"
+        cat "$tmp/make-legacy.txt"
+        exit 1
+    fi
+    echo "✅ executed cdc + legacy 3 consumer targets"
 
     (
         cd "$tmp/no-makefile" || exit 1
@@ -781,6 +846,49 @@ BAD_TMPL
         exit 1
     fi
     echo "✅ rejected multi-arch image with 'when'"
+
+    # Case 4: `when` on a file artifact must fail generation.
+    cat > "$tmp/bad-file-packages.yaml.tmpl" <<'BAD_FILE_TMPL'
+components:
+  badcomp:
+    version: {{ .Release.version }}
+    artifactory:
+      tags: ["v9.0.0"]
+    routers:
+      - os: [linux]
+        arch: [amd64]
+        profile: [release]
+        artifacts:
+          - name: bad-file
+            when: "true"
+            type: file
+BAD_FILE_TMPL
+    echo -en "[📃💿] reject 'when' on non-image artifact:\t"
+    local bad_file_status=0
+    local bad_file_err
+    bad_file_err="$(
+        cd "$tmp/gen" && "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+            badcomp linux amd64 v9.0.0 release master 123456789abcdef \
+            "$tmp/bad-file-packages.yaml.tmpl" "$tmp/bad-file-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
+    )" || bad_file_status=$?
+    if [ "$bad_file_status" -eq 0 ] || [ -e "$tmp/bad-file-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_file_err"; then
+        echo "❌ expected image generation to reject 'when' on a file artifact (status=$bad_file_status)"
+        echo "$bad_file_err"
+        exit 1
+    fi
+    local bad_artifact_status=0
+    local bad_artifact_err
+    bad_artifact_err="$(
+        cd "$tmp/gen" && "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+            badcomp linux amd64 v9.0.0 release master 123456789abcdef \
+            "$tmp/bad-file-packages.yaml.tmpl" "$tmp/bad-artifact-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
+    )" || bad_artifact_status=$?
+    if [ "$bad_artifact_status" -eq 0 ] || [ -e "$tmp/bad-artifact-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_artifact_err"; then
+        echo "❌ expected artifact generation to reject 'when' on a file artifact (status=$bad_artifact_status)"
+        echo "$bad_artifact_err"
+        exit 1
+    fi
+    echo "✅ rejected 'when' on non-image artifact"
 }
 
 function test_gen_offline_package_artifacts_script() {

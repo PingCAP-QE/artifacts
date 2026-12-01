@@ -54,7 +54,7 @@ COPY . /ws
 ARG GOPROXY
 RUN GOPROXY=${GOPROXY} make cdc -C /ws
 # only for verify the builder.
-RUN if [ -f /ws/Makefile ] && grep -q '^consumer:' /ws/Makefile; then \
+RUN if [ -f /ws/Makefile ] && grep -q '^consumer[[:space:]]*:' /ws/Makefile; then \
         GOPROXY=${GOPROXY} make consumer -C /ws; \
     else \
         GOPROXY=${GOPROXY} make kafka_consumer pulsar_consumer storage_consumer -C /ws; \

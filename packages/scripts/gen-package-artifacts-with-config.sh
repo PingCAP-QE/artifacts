@@ -96,6 +96,10 @@ function main() {
     fi
     yq ".routers[0].git = .git | .routers[0].license = .license" release-package.yaml | yq ".routers[0]" >release-router.yaml
 
+    # `when` is only consumed for images; a file artifact would be generated
+    # unconditionally, so reject the config instead of silently ignoring it.
+    reject_non_image_when release-router.yaml
+
     # Every remote download must come over TLS from a known host: the generated
     # script runs wget with the build credentials in scope, and the bytes become
     # part of a published artifact.
