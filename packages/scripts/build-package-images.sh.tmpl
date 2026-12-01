@@ -210,6 +210,9 @@ EOF
     :> "$digests_file"
 {{ range (.artifacts | jq `map(select(.type == "image" and .if != false))`) }}
     # >>>>>>>>>>>>>>>> image: {{ .name }} >>>>>>>>>>>>>>>>
+    {{- if and (has . "when") (ne .when "") }}
+    if {{ .when }}; then
+    {{- end }}
     archive_dir="$release_ws/tmp-$(date +%s)"
     mkdir -p "$archive_dir"
     destination="{{ .artifactory.repo }}:$tag"
@@ -317,10 +320,16 @@ EOF
     kaniko_run "$@" --context="$archive_dir" --dockerfile="$dockerfile"
 {{- end }}
 
-    # Save digest file path for later use
-    awk 1 "$digest_file" >> "$digests_file"
+    # Save repo and digest for later use
+    digest="$(tr -d '\r\n' < "$digest_file")"
+    printf '%s\t%s\n' "{{ .artifactory.repo }}" "$digest" >> "$digests_file"
     echo "Pushed image: $destination"
     rm -rf $archive_dir
+    {{- if and (has . "when") (ne .when "") }}
+    else
+        echo "🏃 Skip image: {{ .artifactory.repo }} (when condition not met)"
+    fi
+    {{- end }}
     # <<<<<<<<<<<<<<<< image: {{ .name }} <<<<<<<<<<<<<<<<
 {{ end }}
     # All pushed.
@@ -331,27 +340,37 @@ EOF
 # Write results to file.
 write_push_results() {
     result_file="$1"
-    input_disgests_file="$2"
+    input_digests_file="$2"
 
     primary_tag="{{ index $tags 0 }}"
-    cat <<EOF > "$result_file"
-images:
-{{- range $index, $image := (.artifacts | jq `map(select(.type == "image" and .if != false))`) }}
-- repo: {{ $image.artifactory.repo }}
+    if [ ! -s "$input_digests_file" ]; then
+        printf 'images: []\n' > "$result_file"
+        return 0
+    fi
+    printf 'images:\n' > "$result_file"
+    tab="$(printf '\t')"
+    while IFS="$tab" read -r repo digest; do
+        [ -n "$repo" ] || continue
+        cat <<EOF >> "$result_file"
+- repo: $repo
   tag: "$primary_tag"
-  digest: '$(sed -n "{{ add $index 1 }}p" $input_disgests_file)'
-{{- end }}
+  digest: '$digest'
 EOF
+    done < "$input_digests_file"
 }
 
 add_more_tags() {
     result_file="$1"
 
     {{- if gt (len $tags) 1 }}
-    {{- range $index, $image := (.artifacts | jq `map(select(.type == "image" and .if != false))`) }}
-    oras tag {{ $image.artifactory.repo }}:"{{ index $tags 0 }}"{{ range $i, $t := $tags }}{{ if ne $i 0 }} "{{ $t }}"{{ end }}{{ end }}
-    yq -i '.images[{{ $index }}].tags = {{ $tags | toJSON }}' "$result_file"
-    {{- end }}
+    pushed_repos="$(yq -r '(.images // [])[].repo' "$result_file")"
+    while IFS= read -r repo; do
+        [ -n "$repo" ] || continue
+        oras tag "${repo}:{{ index $tags 0 }}"{{ range $i, $t := $tags }}{{ if ne $i 0 }} "{{ $t }}"{{ end }}{{ end }}
+        REPO="$repo" yq -i '(.images[] | select(.repo == strenv(REPO))).tags = {{ $tags | toJSON }}' "$result_file"
+    done <<EOF
+$pushed_repos
+EOF
     {{- else }}
     echo "🤷 No more tags need to be tagged."
     {{- end }}
@@ -405,7 +424,7 @@ collect_and_push_multi_arch_images() {
     # Update the result file only after all multi-arch tags were pushed successfully.
     {{- range $index, $image := $images }}
     {{- if not (and (has $image "multi_arch") (eq $image.multi_arch false)) }}
-    yq -i '.images[{{ $index }}].multi_arch_tags = ["{{ join $base_tags "\",\"" }}"]' "$result_file"
+    REPO="{{ $image.artifactory.repo }}" yq -i '(.images[] | select(.repo == strenv(REPO))).multi_arch_tags = {{ $base_tags | toJSON }}' "$result_file"
     {{- end }}
     {{- end }}
 

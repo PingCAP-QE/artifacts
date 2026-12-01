@@ -3130,15 +3130,15 @@ components:
         steps:
           release:
             - script: make cdc
-            {{- if or (eq .Git.ref "master") (semver.CheckConstraint ">= 9.0.0-beta.3, < 26.0.0-0" .Release.version) }}
             - os: linux
               arch: amd64
-              script: make consumer # for test tools
-            {{- else }}
-            - os: linux
-              arch: amd64
-              script: make kafka_consumer pulsar_consumer storage_consumer # for test tools
-            {{- end }}
+              script: |-
+                # Build unified consumer when Makefile defines it, otherwise legacy consumers.
+                if grep -q '^consumer:' Makefile; then
+                  make consumer
+                else
+                  make kafka_consumer pulsar_consumer storage_consumer
+                fi
           nextgen:
             - script: NEXT_GEN=1 make cdc
         artifacts:
@@ -3160,7 +3160,8 @@ components:
             files: # context files
               - { name: cdc, src: { path: bin/cdc } }
           - name: testing container image - kafka-consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (not (or (eq .Git.ref "master") (semver.CheckConstraint ">= 9.0.0-beta.3, < 26.0.0-0" .Release.version))) }}
+            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
+            when: "! grep -q '^consumer:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/kafka-consumer"
@@ -3168,7 +3169,8 @@ components:
             files: # context files
               - { name: cdc_kafka_consumer, src: { path: bin/cdc_kafka_consumer } }
           - name: testing container image - pulsar-consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (not (or (eq .Git.ref "master") (semver.CheckConstraint ">= 9.0.0-beta.3, < 26.0.0-0" .Release.version))) }}
+            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
+            when: "! grep -q '^consumer:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/pulsar-consumer"
@@ -3176,7 +3178,8 @@ components:
             files: # context files
               - { name: cdc_pulsar_consumer, src: { path: bin/cdc_pulsar_consumer } }
           - name: testing container image - storage-consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (not (or (eq .Git.ref "master") (semver.CheckConstraint ">= 9.0.0-beta.3, < 26.0.0-0" .Release.version))) }}
+            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
+            when: "! grep -q '^consumer:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/storage-consumer"
@@ -3184,7 +3187,8 @@ components:
             files: # context files
               - { name: cdc_storage_consumer, src: { path: bin/cdc_storage_consumer } }
           - name: testing container image - consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (or (eq .Git.ref "master") (semver.CheckConstraint ">= 9.0.0-beta.3, < 26.0.0-0" .Release.version)) }}
+            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) }}
+            when: "grep -q '^consumer:' Makefile"
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/consumer"

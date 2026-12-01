@@ -162,6 +162,15 @@ function main() {
     # Deriving it here keeps it in sync when the artifacts' arch conditions change.
     mark_single_arch_images "$component" "$os" "$arch" "$profile_match" "$template_file" release-router.yaml
 
+    # Runtime `when` guards run only in build_and_push_images(), whereas
+    # collect_and_push_multi_arch_images() prefetches a static list of
+    # multi-arch images. Restrict `when` to single-arch (`multi_arch: false`)
+    # images so a skipped image cannot block or desync multi-arch aggregation.
+    if yq -e '[.artifacts[] | select((.when // "") != "" and .multi_arch != false)] | length > 0' release-router.yaml >/dev/null 2>&1; then
+        echo "❌ Image field 'when' is only supported on single-arch (multi_arch: false) images." >&2
+        exit 1
+    fi
+
     gomplate --context .=release-router.yaml -f "$RELEASE_SCRIPTS_DIR/build-package-images.sh.tmpl" --chmod "755" --out "$out_file"
     echo "✅ Generated shell script: $out_file"
 }

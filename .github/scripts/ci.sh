@@ -582,6 +582,207 @@ FAKE_WGET
     rm -rf "$tmp"
 }
 
+# Verify ticdc's runtime Makefile-based routing for unified vs legacy consumers:
+# 1. `when` guards run before preparing the build context (missing binaries from
+#    skipped images must not fail the build).
+# 2. `write_push_results`, `add_more_tags`, and `collect_and_push_multi_arch_images`
+#    operate on the repos actually recorded in `$result_file` outside the source dir.
+# 3. `when` is rejected on multi-arch images at generation time.
+function test_ticdc_dynamic_consumer_images() {
+    local repo_root="$PWD"
+    local registry="us-docker.pkg.dev/pingcap-testing-account/hub"
+    local tmp
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand $tmp now, the trap runs after it is gone
+    trap "rm -rf '$tmp'" RETURN
+
+    mkdir -p "$tmp/gen" "$tmp/fakes" "$tmp/no-makefile" \
+        "$tmp/src-unified/bin" "$tmp/src-legacy/bin"
+
+    local image_script="$tmp/build-ticdc-images.sh"
+    local artifact_script="$tmp/build-ticdc-artifacts.sh"
+
+    (
+        cd "$tmp/gen" || exit 1
+        "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+            ticdc linux amd64 v8.5.4-feature.1 release feature/test-branch 123456789abcdef \
+            "$repo_root/packages/packages.yaml.tmpl" "$image_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+        "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+            ticdc linux amd64 v8.5.4-feature.1 release feature/test-branch 123456789abcdef \
+            "$repo_root/packages/packages.yaml.tmpl" "$artifact_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+    )
+    check_generated_build_script "$image_script"
+    shellcheck -S error "$artifact_script"
+    grep -qF -- 'make cdc' "$artifact_script" || {
+        echo "❌ generated ticdc artifact script is missing 'make cdc'"
+        exit 1
+    }
+    grep -qF -- "grep -q '^consumer:' Makefile" "$artifact_script" || {
+        echo "❌ generated ticdc artifact script is missing Makefile consumer routing"
+        exit 1
+    }
+
+    cat > "$tmp/fakes/kaniko" <<'FAKE_KANIKO'
+#!/bin/sh
+dest=""
+digest_file=""
+for arg in "$@"; do
+    case "$arg" in
+        --destination=*) dest="${arg#--destination=}" ;;
+        --digest-file=*) digest_file="${arg#--digest-file=}" ;;
+    esac
+done
+[ -n "$dest" ] && [ -n "$digest_file" ] || exit 1
+repo="${dest%:*}"
+printf '%s\n' "$repo" >> "$KANIKO_DESTS_FILE"
+printf 'sha256:fake-%s\n' "${repo##*/}" > "$digest_file"
+FAKE_KANIKO
+    cat > "$tmp/fakes/oras" <<'FAKE_ORAS'
+#!/bin/sh
+printf '%s\n' "$*" >> "$ORAS_CALLS_FILE"
+FAKE_ORAS
+    cat > "$tmp/fakes/crane" <<'FAKE_CRANE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CRANE_CALLS_FILE"
+FAKE_CRANE
+    chmod +x "$tmp/fakes/kaniko" "$tmp/fakes/oras" "$tmp/fakes/crane"
+
+    # Case 1: repo Makefile defines `consumer:` and ships only cdc + cdc_consumer.
+    cat > "$tmp/src-unified/Makefile" <<'MAKEFILE'
+cdc:
+	@true
+consumer:
+	@true
+MAKEFILE
+    : > "$tmp/src-unified/bin/cdc"
+    : > "$tmp/src-unified/bin/cdc_consumer"
+
+    echo -en "[📃💿] ticdc unified consumer fixture:\t"
+    (
+        cd "$tmp/src-unified" || exit 1
+        KANIKO_DESTS_FILE="$tmp/dests-unified.txt" \
+            sh "$image_script" -w "$tmp/ws-unified" -k "$tmp/fakes/kaniko" -o "$tmp/result-unified.yaml" > /dev/null
+    )
+    local expected_unified
+    expected_unified="$(printf '%s\n' \
+        "$registry/pingcap/ticdc/image" \
+        "$registry/pingcap/ticdc/test-images/consumer")"
+    if [ "$(cat "$tmp/dests-unified.txt")" != "$expected_unified" ]; then
+        echo "❌ unexpected repos built for unified Makefile:"
+        cat "$tmp/dests-unified.txt"
+        exit 1
+    fi
+    if [ "$(yq -r '.images | length' "$tmp/result-unified.yaml")" != "2" ] || \
+       [ "$(yq -r '.images[1].digest' "$tmp/result-unified.yaml")" != "sha256:fake-consumer" ]; then
+        echo "❌ unexpected result-unified.yaml content:"
+        cat "$tmp/result-unified.yaml"
+        exit 1
+    fi
+
+    (
+        cd "$tmp/no-makefile" || exit 1
+        PATH="$tmp/fakes:$PATH" ORAS_CALLS_FILE="$tmp/oras-unified.txt" \
+            sh "$image_script" -w "$tmp/ws-unified-tag" -P -t -o "$tmp/result-unified.yaml" > /dev/null
+        PATH="$tmp/fakes:$PATH" CRANE_CALLS_FILE="$tmp/crane-unified.txt" \
+            sh "$image_script" -w "$tmp/ws-unified-ma" -P -m -o "$tmp/result-unified.yaml" > /dev/null
+    )
+    if [ "$(wc -l < "$tmp/oras-unified.txt" | tr -d ' ')" != "2" ] || \
+       grep -qF 'kafka-consumer' "$tmp/oras-unified.txt" || \
+       [ "$(yq -r '.images[0].tags | length' "$tmp/result-unified.yaml")" != "3" ] || \
+       [ "$(yq -r '.images[1].tags | length' "$tmp/result-unified.yaml")" != "3" ] || \
+       [ "$(yq -r '.images[0].multi_arch_tags | length' "$tmp/result-unified.yaml")" != "3" ] || \
+       [ "$(yq -r '.images[1].multi_arch_tags' "$tmp/result-unified.yaml")" != "null" ]; then
+        echo "❌ unexpected unified tag/multi-arch results:"
+        cat "$tmp/result-unified.yaml"
+        exit 1
+    fi
+    echo "✅ built and tagged only image + test-images/consumer"
+
+    # Case 2: legacy repo Makefile without `consumer:`, shipping legacy consumer binaries.
+    cat > "$tmp/src-legacy/Makefile" <<'MAKEFILE'
+cdc:
+	@true
+kafka_consumer:
+	@true
+MAKEFILE
+    : > "$tmp/src-legacy/bin/cdc"
+    : > "$tmp/src-legacy/bin/cdc_kafka_consumer"
+    : > "$tmp/src-legacy/bin/cdc_pulsar_consumer"
+    : > "$tmp/src-legacy/bin/cdc_storage_consumer"
+
+    echo -en "[📃💿] ticdc legacy consumer fixture:\t"
+    (
+        cd "$tmp/src-legacy" || exit 1
+        KANIKO_DESTS_FILE="$tmp/dests-legacy.txt" \
+            sh "$image_script" -w "$tmp/ws-legacy" -k "$tmp/fakes/kaniko" -o "$tmp/result-legacy.yaml" > /dev/null
+    )
+    local expected_legacy
+    expected_legacy="$(printf '%s\n' \
+        "$registry/pingcap/ticdc/image" \
+        "$registry/pingcap/ticdc/test-images/kafka-consumer" \
+        "$registry/pingcap/ticdc/test-images/pulsar-consumer" \
+        "$registry/pingcap/ticdc/test-images/storage-consumer")"
+    if [ "$(cat "$tmp/dests-legacy.txt")" != "$expected_legacy" ]; then
+        echo "❌ unexpected repos built for legacy Makefile:"
+        cat "$tmp/dests-legacy.txt"
+        exit 1
+    fi
+    if [ "$(yq -r '.images | length' "$tmp/result-legacy.yaml")" != "4" ] || \
+       [ "$(yq -r '.images[3].digest' "$tmp/result-legacy.yaml")" != "sha256:fake-storage-consumer" ]; then
+        echo "❌ unexpected result-legacy.yaml content:"
+        cat "$tmp/result-legacy.yaml"
+        exit 1
+    fi
+
+    (
+        cd "$tmp/no-makefile" || exit 1
+        PATH="$tmp/fakes:$PATH" ORAS_CALLS_FILE="$tmp/oras-legacy.txt" \
+            sh "$image_script" -w "$tmp/ws-legacy-tag" -P -t -o "$tmp/result-legacy.yaml" > /dev/null
+    )
+    if [ "$(wc -l < "$tmp/oras-legacy.txt" | tr -d ' ')" != "4" ] || \
+       grep -qF 'test-images/consumer:' "$tmp/oras-legacy.txt" || \
+       [ "$(yq -r '.images[3].tags | length' "$tmp/result-legacy.yaml")" != "3" ]; then
+        echo "❌ unexpected legacy tag results:"
+        cat "$tmp/result-legacy.yaml"
+        exit 1
+    fi
+    echo "✅ built and tagged only image + legacy 3 consumer images"
+
+    # Case 3: `when` configured on a multi-arch image must fail generation.
+    cat > "$tmp/bad-packages.yaml.tmpl" <<'BAD_TMPL'
+components:
+  badcomp:
+    version: {{ .Release.version }}
+    artifactory:
+      tags: ["v9.0.0"]
+    routers:
+      - os: [linux]
+        arch: [amd64, arm64]
+        profile: [release]
+        artifacts:
+          - name: bad-multi-arch
+            when: "true"
+            type: image
+            artifactory:
+              repo: "{{ .Release.registry }}/pingcap/badcomp/image"
+            dockerfile: dockerfiles/products/ticdc/Dockerfile
+BAD_TMPL
+    echo -en "[📃💿] reject 'when' on multi-arch image:\t"
+    local bad_status=0
+    local bad_err
+    bad_err="$(
+        cd "$tmp/gen" && "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+            badcomp linux amd64 v9.0.0 release master 123456789abcdef \
+            "$tmp/bad-packages.yaml.tmpl" "$tmp/bad-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
+    )" || bad_status=$?
+    if [ "$bad_status" -eq 0 ] || [ -e "$tmp/bad-out.sh" ] || ! grep -qF 'multi_arch: false' <<<"$bad_err"; then
+        echo "❌ expected non-zero exit with multi_arch: false error (got status=$bad_status)"
+        echo "$bad_err"
+        exit 1
+    fi
+    echo "✅ rejected multi-arch image with 'when'"
+}
+
 function test_gen_offline_package_artifacts_script() {
     local versions="v9.0.0 v8.5.0 v8.1.0 v8.0.0 v7.5.0 v7.1.0 v6.5.12 v6.5.11 v6.5.7-2 v6.5.0 v6.1.0"
     local operating_systems="linux"
@@ -812,6 +1013,7 @@ function main() {
     test_gen_package_images_script
     test_gen_package_images_script_freedom_releasing
     test_images_commit_metadata_from_env
+    test_ticdc_dynamic_consumer_images
     echo "<<<<<<<< test_gen_package_images_script <<<<<<<<<<"
 
     echo ">>>>>>>> test_git_tag_short_sha_dedup >>>>>>>>>>>"
