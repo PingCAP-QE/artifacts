@@ -384,26 +384,18 @@ function test_gen_package_images_script() {
         done
     done
 
-    # ticdc release images. The amd64-only test tools are auto-excluded from the atomic multi-arch collection.
+    # ticdc release images. The master/amd64-only consumer test tool is auto-excluded from multi-arch collection.
     local cm="ticdc"
     local cdc_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/image"
-    local ticdc_test_images=(
-        "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/kafka-consumer"
-        "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/pulsar-consumer"
-        "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/storage-consumer"
-        "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/consumer"
-    )
+    local consumer_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/consumer"
     local ticdc_versions="v8.5.4 v9.0.0"
     for version in $ticdc_versions; do
         for ac in $architectures; do
             echo -en "[📃💿] $cm $os $ac $version $profile:\t"
-            $script "$cm" "$os" "$ac" "$version" "$profile" branch-xxx 123456789abcdef "" "" us-docker.pkg.dev/pingcap-testing-account/hub "$DEFAULT_GIT_URL"
+            $script "$cm" "$os" "$ac" "$version" "$profile" master 123456789abcdef "" "" us-docker.pkg.dev/pingcap-testing-account/hub "$DEFAULT_GIT_URL"
             check_generated_build_script packages/scripts/build-package-images.sh
             assert_image_in_multi_arch packages/scripts/build-package-images.sh "$cdc_image"
-            local test_image
-            for test_image in "${ticdc_test_images[@]}"; do
-                assert_image_excluded_from_multi_arch packages/scripts/build-package-images.sh "$test_image"
-            done
+            assert_image_excluded_from_multi_arch packages/scripts/build-package-images.sh "$consumer_image"
         done
     done
 
@@ -580,6 +572,101 @@ FAKE_WGET
     echo "✅ both commit metadata labels come from the environment as single argv entries"
 
     rm -rf "$tmp"
+}
+
+function test_ticdc_consumer_routing() {
+    local repo_root="$PWD"
+    local registry="us-docker.pkg.dev/pingcap-testing-account/hub"
+    local tmp
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand $tmp now, the trap runs after it is gone
+    trap "rm -rf '$tmp'" RETURN
+    mkdir -p "$tmp/gen"
+
+    local img_script="$tmp/build-ticdc-images.sh"
+    local art_script="$tmp/build-ticdc-artifacts.sh"
+    local archive_body f
+
+    # Case 1: master + linux/amd64 + release builds make consumer and test-images/consumer only.
+    echo -en "[📃💿] ticdc master routing:\t"
+    (
+        cd "$tmp/gen" || exit 1
+        "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            "$repo_root/packages/packages.yaml.tmpl" "$img_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+        "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            "$repo_root/packages/packages.yaml.tmpl" "$art_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+    )
+    check_generated_build_script "$img_script"
+    shellcheck -S error "$art_script"
+    for f in "$img_script" "$art_script"; do
+        grep -qF -- 'make cdc' "$f" || { echo "❌ missing 'make cdc' in $f"; exit 1; }
+        grep -qF -- 'make consumer' "$f" || { echo "❌ missing 'make consumer' in $f"; exit 1; }
+        if grep -qE 'kafka_consumer|pulsar_consumer|storage_consumer' "$f"; then
+            echo "❌ unexpected legacy consumer target in $f"
+            exit 1
+        fi
+    done
+    grep -qF -- "$registry/pingcap/ticdc/test-images/consumer" "$img_script" || {
+        echo "❌ missing test-images/consumer in $img_script"
+        exit 1
+    }
+    if grep -qE 'test-images/(kafka|pulsar|storage)-consumer' "$img_script"; then
+        echo "❌ unexpected legacy consumer image in $img_script"
+        exit 1
+    fi
+    assert_image_in_multi_arch "$img_script" "$registry/pingcap/ticdc/image"
+    assert_image_excluded_from_multi_arch "$img_script" "$registry/pingcap/ticdc/test-images/consumer"
+    archive_body="$(awk '/^function archive\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$art_script")"
+    grep -qF -- 'bin/cdc' <<<"$archive_body" || { echo "❌ missing bin/cdc in ticdc archive"; exit 1; }
+    if grep -qF -- 'cdc_consumer' <<<"$archive_body"; then
+        echo "❌ ticdc main tarball must not include cdc_consumer"
+        exit 1
+    fi
+    echo "✅ master builds consumer image only and keeps main tarball clean"
+
+    # Case 2 & 3: non-master refs and non-(linux/amd64 release) never build consumer or test-images.
+    local cases=(
+        "linux|amd64|v8.5.4|release|release-8.5"
+        "linux|amd64|v8.5.8-20260917-7ac0c1b|release|release-8.5-20260915-v8.5.8"
+        "linux|amd64|v9.0.0-beta.1-5-gabc|release|release-9.0-beta.1"
+        "linux|amd64|v8.5.4-feature.1|release|feature/test"
+        "linux|amd64|v9.0.0|release|v9.0.0"
+        "linux|arm64|v9.0.0|release|master"
+        "linux|amd64|v9.0.0|nextgen|master"
+        "darwin|amd64|v9.0.0|release|master"
+    )
+    local tc os ac version profile ref
+    for tc in "${cases[@]}"; do
+        IFS='|' read -r os ac version profile ref <<< "$tc"
+        echo -en "[📃💿] ticdc non-consumer routing ($os/$ac/$profile $ref):\t"
+        (
+            cd "$tmp/gen" || exit 1
+            "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+                ticdc "$os" "$ac" "$version" "$profile" "$ref" 123456789abcdef \
+                "$repo_root/packages/packages.yaml.tmpl" "$art_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+            if [ "$os" = "linux" ]; then
+                "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+                    ticdc "$os" "$ac" "$version" "$profile" "$ref" 123456789abcdef \
+                    "$repo_root/packages/packages.yaml.tmpl" "$img_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+            fi
+        )
+        shellcheck -S error "$art_script"
+        grep -qF -- 'make cdc' "$art_script" || { echo "❌ missing 'make cdc' in $art_script"; exit 1; }
+        if grep -qE 'make consumer|kafka_consumer|pulsar_consumer|storage_consumer|test-images/' "$art_script"; then
+            echo "❌ unexpected consumer build/image in $art_script for $ref ($os/$ac/$profile)"
+            exit 1
+        fi
+        if [ "$os" = "linux" ]; then
+            check_generated_build_script "$img_script"
+            if grep -qE 'make consumer|kafka_consumer|pulsar_consumer|storage_consumer|test-images/' "$img_script"; then
+                echo "❌ unexpected consumer build/image in $img_script for $ref ($os/$ac/$profile)"
+                exit 1
+            fi
+        fi
+        echo "✅ ok"
+    done
 }
 
 function test_gen_offline_package_artifacts_script() {
@@ -812,6 +899,7 @@ function main() {
     test_gen_package_images_script
     test_gen_package_images_script_freedom_releasing
     test_images_commit_metadata_from_env
+    test_ticdc_consumer_routing
     echo "<<<<<<<< test_gen_package_images_script <<<<<<<<<<"
 
     echo ">>>>>>>> test_git_tag_short_sha_dedup >>>>>>>>>>>"
