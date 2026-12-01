@@ -840,8 +840,8 @@ BAD_TMPL
             badcomp linux amd64 v9.0.0 release master 123456789abcdef \
             "$tmp/bad-packages.yaml.tmpl" "$tmp/bad-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
     )" || bad_status=$?
-    if [ "$bad_status" -eq 0 ] || [ -e "$tmp/bad-out.sh" ] || ! grep -qF 'multi_arch: false' <<<"$bad_err"; then
-        echo "❌ expected non-zero exit with multi_arch: false error (got status=$bad_status)"
+    if [ "$bad_status" -eq 0 ] || [ -e "$tmp/bad-out.sh" ] || ! grep -qF 'multi_arch: false' <<<"$bad_err" || ! grep -qF 'badcomp/image' <<<"$bad_err"; then
+        echo "❌ expected non-zero exit with multi_arch: false error naming badcomp/image (got status=$bad_status)"
         echo "$bad_err"
         exit 1
     fi
@@ -871,8 +871,8 @@ BAD_FILE_TMPL
             badcomp linux amd64 v9.0.0 release master 123456789abcdef \
             "$tmp/bad-file-packages.yaml.tmpl" "$tmp/bad-file-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
     )" || bad_file_status=$?
-    if [ "$bad_file_status" -eq 0 ] || [ -e "$tmp/bad-file-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_file_err"; then
-        echo "❌ expected image generation to reject 'when' on a file artifact (status=$bad_file_status)"
+    if [ "$bad_file_status" -eq 0 ] || [ -e "$tmp/bad-file-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_file_err" || ! grep -qF 'bad-file' <<<"$bad_file_err"; then
+        echo "❌ expected image generation to reject 'when' on a file artifact naming bad-file (status=$bad_file_status)"
         echo "$bad_file_err"
         exit 1
     fi
@@ -883,8 +883,8 @@ BAD_FILE_TMPL
             badcomp linux amd64 v9.0.0 release master 123456789abcdef \
             "$tmp/bad-file-packages.yaml.tmpl" "$tmp/bad-artifact-out.sh" "$registry" "$DEFAULT_GIT_URL" 2>&1
     )" || bad_artifact_status=$?
-    if [ "$bad_artifact_status" -eq 0 ] || [ -e "$tmp/bad-artifact-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_artifact_err"; then
-        echo "❌ expected artifact generation to reject 'when' on a file artifact (status=$bad_artifact_status)"
+    if [ "$bad_artifact_status" -eq 0 ] || [ -e "$tmp/bad-artifact-out.sh" ] || ! grep -qF 'only supported on image artifacts' <<<"$bad_artifact_err" || ! grep -qF 'bad-file' <<<"$bad_artifact_err"; then
+        echo "❌ expected artifact generation to reject 'when' on a file artifact naming bad-file (status=$bad_artifact_status)"
         echo "$bad_artifact_err"
         exit 1
     fi

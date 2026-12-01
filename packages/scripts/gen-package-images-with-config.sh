@@ -170,13 +170,13 @@ function main() {
     # collect_and_push_multi_arch_images() prefetches a static list of
     # multi-arch images. Restrict `when` to single-arch (`multi_arch: false`)
     # images so a skipped image cannot block or desync multi-arch aggregation.
-    local when_count
-    when_count="$(yq '[.artifacts[] | select((.when // "") != "" and .multi_arch != false)] | length' release-router.yaml)" || {
+    local when_artifacts
+    when_artifacts="$(yq -r '.artifacts | map(select((.when // "") != "" and .multi_arch != false)) | map(.artifactory.repo // .name) | join(", ")' release-router.yaml)" || {
         echo "❌ Failed to evaluate image field 'when' in release-router.yaml." >&2
         exit 1
     }
-    if [ "$when_count" -gt 0 ]; then
-        echo "❌ Image field 'when' is only supported on single-arch (multi_arch: false) images." >&2
+    if [ -n "$when_artifacts" ]; then
+        echo "❌ Image field 'when' is only supported on single-arch (multi_arch: false) images: $when_artifacts." >&2
         exit 1
     fi
 

@@ -145,13 +145,13 @@ assert_tiup_mirror() {
 # ignoring the condition.
 reject_non_image_when() {
     local router_file="$1"
-    local count
-    count="$(yq '[.artifacts[] | select((.when // "") != "" and .type != "image")] | length' "$router_file")" || {
+    local offenders
+    offenders="$(yq -r '.artifacts | map(select((.when // "") != "" and .type != "image")) | map(.name // .artifactory.repo) | join(", ")' "$router_file")" || {
         echo "❌ Failed to evaluate artifact field 'when' in $router_file." >&2
         exit 1
     }
-    [ "$count" -eq 0 ] || {
-        echo "❌ Artifact field 'when' is only supported on image artifacts." >&2
+    [ -z "$offenders" ] || {
+        echo "❌ Artifact field 'when' is only supported on image artifacts: $offenders." >&2
         exit 1
     }
 }
