@@ -57,6 +57,8 @@ function main() {
     assert_sha "$git_sha"
     assert_registry "$registry"
     assert_url "$git_url"
+    assert_template_file "$template_file"
+    assert_output_file "$out_file"
 
     profile_match="$(normalize_profile_for_match "$profile")"
     profile_output="$(normalize_profile_for_output "$profile")"

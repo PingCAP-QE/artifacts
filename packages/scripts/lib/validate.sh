@@ -141,22 +141,30 @@ assert_tiup_mirror() {
 }
 
 # Output file for a generated script. The generator truncates this path before
-# writing, so a value that escapes through ".." or points at a non-script file
-# lets the caller destroy something else. Accepted: a plain "*.sh" file name, or
-# an absolute/relative path to one whose parent directory already exists.
+# writing, so a value that escapes through ".." or points at another kind of file
+# lets the caller destroy something else. Accepted: a plain file name ending in
+# the suffix given as $2 (".sh" by default), or an absolute/relative path to one
+# whose parent directory already exists.
 # Refused: a leading "-" (option injection), "..", a missing parent, and
 # anything that is already a symlink or not a regular file.
 assert_output_file() {
     local path="$1"
+    local suffix="${2:-.sh}"
     local dir=""
+    local base=""
 
     [ -n "$path" ] || _validate_fail output_file "$path" "must not be empty"
     case "$path" in
     -*) _validate_fail output_file "$path" "must not start with '-'" ;;
     *..*) _validate_fail output_file "$path" "must not contain '..'" ;;
     esac
-    [[ "${path##*/}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.sh$ ]] ||
-        _validate_fail output_file "$path" "must be a *.sh file name"
+    base="${path##*/}"
+    [[ "$base" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        _validate_fail output_file "$path" "must be a plain file name"
+    case "$base" in
+    *"$suffix") ;;
+    *) _validate_fail output_file "$path" "must end in '$suffix'" ;;
+    esac
 
     case "$path" in
     */*)
@@ -168,4 +176,52 @@ assert_output_file() {
         fi
         ;;
     esac
+}
+
+# Template file rendered by gomplate. The caller chooses the file whose
+# `steps[].script` blocks are spliced verbatim into the generated build script,
+# next to the registry push coordinates, so by default it must come from this
+# checkout: an argv-only caller must not be able to choose the content. A
+# caller outside CI can widen the set, the same way the URL asserts take
+# ALLOWED_GIT_HOSTS. Also refused: an option, a ".." path, a symlink whose
+# target can change between this check and the render, and anything that is not
+# an existing readable regular file.
+: "${ALLOWED_TEMPLATE_DIRS:=}"
+assert_template_file() {
+    local path="$1"
+    local parent=""
+    local abs=""
+    local allowed=""
+
+    [ -n "$path" ] || _validate_fail template_file "$path" "must not be empty"
+    case "$path" in
+    -*) _validate_fail template_file "$path" "must not start with '-'" ;;
+    *..*) _validate_fail template_file "$path" "must not contain '..'" ;;
+    esac
+    if [ -L "$path" ]; then
+        _validate_fail template_file "$path" "must not be a symlink"
+    fi
+    [ -e "$path" ] || _validate_fail template_file "$path" "does not exist"
+    [ -f "$path" ] || _validate_fail template_file "$path" "must be a regular file"
+    [ -r "$path" ] || _validate_fail template_file "$path" "must be readable"
+
+    case "$path" in
+    */*) parent="${path%/*}" ;;
+    *) parent="." ;;
+    esac
+    [ -n "$parent" ] || parent="/"
+    abs="$(cd "$parent" && pwd -P)/${path##*/}" ||
+        _validate_fail template_file "$path" "parent directory is not accessible"
+
+    case "$abs" in
+    "${PROJECT_ROOT_DIR:-/nonexistent}"/*) return 0 ;;
+    esac
+    for allowed in $ALLOWED_TEMPLATE_DIRS; do
+        [ "$abs" = "$allowed" ] && return 0
+        case "$abs" in
+        "$allowed"/*) return 0 ;;
+        esac
+    done
+    _validate_fail template_file "$path" \
+        "must be inside the artifacts checkout (or ALLOWED_TEMPLATE_DIRS)"
 }

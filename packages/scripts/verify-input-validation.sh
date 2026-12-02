@@ -16,15 +16,26 @@ PROJECT_ROOT_DIR=$(cd "${RELEASE_SCRIPTS_DIR}/../.." && pwd -P)
 source "${RELEASE_SCRIPTS_DIR}/lib/validate.sh"
 
 failures=0
-tmpdir="$(mktemp -d)"
+# pwd -P: on macOS $TMPDIR is under /var, a symlink to /private/var, and the
+# template check compares resolved paths.
+tmpdir="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$tmpdir"' EXIT
+
+# The generators ship templates from this checkout; a scratch template is a
+# legitimate override for a local check, so the test opts in the way a caller
+# outside CI would.
+# Read by validate.sh's subshells, hence the explicit export.
+export ALLOWED_TEMPLATE_DIRS="$tmpdir"
+: >"$tmpdir/scratch.tmpl"
+ln -s "${PROJECT_ROOT_DIR}/packages/packages.yaml.tmpl" "$tmpdir/linked.tmpl"
 
 assert_rejected() {
     local label="$1"
     local fn="$2"
     local value="$3"
     local status=0
-    ( "$fn" "$value" ) >/dev/null 2>&1 || status=$?
+    shift 3
+    ( "$fn" "$value" "$@" ) >/dev/null 2>&1 || status=$?
     if [ "$status" -ne 2 ]; then
         printf '❌ %-30s expected exit 2, got %s (%s=%q)\n' "$label" "$status" "$fn" "$value"
         failures=$((failures + 1))
@@ -37,7 +48,8 @@ assert_accepted() {
     local label="$1"
     local fn="$2"
     local value="$3"
-    if ( "$fn" "$value" ) >/dev/null 2>&1; then
+    shift 3
+    if ( "$fn" "$value" "$@" ) >/dev/null 2>&1; then
         printf '✅ %-30s accepted\n' "$label"
     else
         printf '❌ %-30s expected success (%s=%q)\n' "$label" "$fn" "$value"
@@ -69,6 +81,14 @@ assert_rejected 'output file: option'       assert_output_file '-o'
 assert_rejected 'output file: no suffix'    assert_output_file 'out'
 assert_rejected 'output file: empty'        assert_output_file ''
 assert_rejected 'output file: missing dir'  assert_output_file '/nonexistent-dir-xyz/out.sh'
+assert_rejected 'output file: wrong suffix' assert_output_file 'builder.txt'
+assert_rejected 'template: traversal'       assert_template_file '../packages.yaml.tmpl'
+assert_rejected 'template: option'          assert_template_file '-f'
+assert_rejected 'template: empty'           assert_template_file ''
+assert_rejected 'template: missing file'    assert_template_file '/nonexistent-dir-xyz/x.tmpl'
+assert_rejected 'template: directory'       assert_template_file "$tmpdir"
+assert_rejected 'template: outside checkout' assert_template_file '/etc/passwd'
+assert_rejected 'template: symlink'         assert_template_file "$tmpdir/linked.tmpl"
 assert_rejected 'src url: plain http'        assert_src_url    'http://fileserver.pingcap.net/download/x.tar.gz'
 assert_rejected 'src url: foreign host'     assert_src_url    'https://evil.example.com/x.tar.gz'
 assert_rejected 'src url: userinfo'         assert_src_url    'https://u:p@github.com/a/b.tar.gz'
@@ -97,6 +117,12 @@ assert_accepted 'tiup mirror: reset' assert_tiup_mirror '--reset'
 assert_accepted 'tiup mirror: url' assert_tiup_mirror 'https://tiup-mirrors.pingcap.com'
 assert_accepted 'output file' assert_output_file 'pre-to-ga-tag.sh'
 assert_accepted 'output file: absolute' assert_output_file "${tmpdir}/pre-to-ga-tag.sh"
+assert_accepted 'output file: txt suffix' assert_output_file 'build-package-builder.txt' '.txt'
+assert_accepted 'template: checkout' assert_template_file "${PROJECT_ROOT_DIR}/packages/packages.yaml.tmpl"
+if [ "$(pwd -P)" = "$PROJECT_ROOT_DIR" ]; then
+    assert_accepted 'template: relative' assert_template_file 'packages/packages.yaml.tmpl'
+fi
+assert_accepted 'template: allowed dir' assert_template_file "${tmpdir}/scratch.tmpl"
 assert_accepted 'src url: github release' assert_src_url 'https://github.com/pingcap/mydumper/releases/download/build-0042e179/mydumper-linux-amd64.tar.gz'
 assert_accepted 'src url: empty' assert_src_url ''
 
@@ -194,6 +220,74 @@ else
     else
         printf '✅ %-30s rejected\n' 'offline generator'
     fi
+
+    echo
+    echo ">>>>>>>> generators: a caller-chosen output path or template must be refused >>>>>>>>>>>>"
+    # Every generator truncates (or tees) out_file before it does anything else
+    # and renders template_file into the 0755 build script, so a path outside the
+    # workspace or a template that is not part of this checkout decides what the
+    # next push runs. Both must fail before a byte is written.
+    expect_exit2() {
+        local label="$1"
+        shift
+        local status=0
+        ( cd "$tmpdir" && "$@" ) >/dev/null 2>&1 || status=$?
+        if [ "$status" -ne 2 ]; then
+            printf '❌ %-30s expected exit 2, got %s\n' "$label" "$status"
+            failures=$((failures + 1))
+        else
+            printf '✅ %-30s rejected\n' "$label"
+        fi
+    }
+    expect_absent() {
+        local label="$1"
+        local path="$2"
+        if [ -e "$path" ]; then
+            printf '❌ %-30s rejected the input but still wrote %s\n' "$label" "$path"
+            failures=$((failures + 1))
+        else
+            printf '✅ %-30s wrote nothing\n' "$label"
+        fi
+    }
+
+    img_trav="$(dirname "$tmpdir")/images-traversal.sh"
+    expect_exit2 'images: traversal out_file' \
+        "$RELEASE_SCRIPTS_DIR/gen-package-images-with-config.sh" \
+        tidb linux amd64 v8.5.4 release release-8.5 bfa749d \
+        "" '../images-traversal.sh' us-docker.pkg.dev/pingcap-testing-account/hub ""
+    expect_absent 'images: traversal out_file' "$img_trav"
+
+    img_foreign="$tmpdir/images-foreign.sh"
+    expect_exit2 'images: foreign template' \
+        "$RELEASE_SCRIPTS_DIR/gen-package-images-with-config.sh" \
+        tidb linux amd64 v8.5.4 release release-8.5 bfa749d \
+        /etc/passwd "$img_foreign" us-docker.pkg.dev/pingcap-testing-account/hub ""
+    expect_absent 'images: foreign template' "$img_foreign"
+
+    art_symlink="$tmpdir/artifacts-symlink.sh"
+    expect_exit2 'artifacts: symlink template' \
+        "$RELEASE_SCRIPTS_DIR/gen-package-artifacts-with-config.sh" \
+        tidb linux amd64 v8.5.4 release release-8.5 bfa749d \
+        "$tmpdir/linked.tmpl" "$art_symlink" us-docker.pkg.dev/pingcap-testing-account/hub ""
+    expect_absent 'artifacts: symlink template' "$art_symlink"
+
+    off_txt="$tmpdir/offline-not-a-script"
+    expect_exit2 'offline: out_file without .sh' \
+        "$RELEASE_SCRIPTS_DIR/gen-package-offline-package-with-config.sh" \
+        linux amd64 v8.5.4 community "" "$off_txt" '--reset' us-docker.pkg.dev/pingcap-testing-account/hub
+    expect_absent 'offline: out_file without .sh' "$off_txt"
+
+    builder_sh="$tmpdir/builder-not-a-txt.sh"
+    expect_exit2 'builder: out_file with .sh' \
+        "$RELEASE_SCRIPTS_DIR/get-package-builder-with-config.sh" \
+        tidb linux amd64 v8.5.4 release "" "$builder_sh" ""
+    expect_absent 'builder: out_file with .sh' "$builder_sh"
+
+    builder_foreign="$tmpdir/builder-foreign.txt"
+    expect_exit2 'builder: foreign template' \
+        "$RELEASE_SCRIPTS_DIR/get-package-builder-with-config.sh" \
+        tidb linux amd64 v8.5.4 release /etc/passwd "$builder_foreign" ""
+    expect_absent 'builder: foreign template' "$builder_foreign"
 
     echo
     echo ">>>>>>>> offline generator: a plaintext source must be refused >>>>>>>>>>>>"

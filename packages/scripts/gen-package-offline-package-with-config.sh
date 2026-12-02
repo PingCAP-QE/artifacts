@@ -26,6 +26,8 @@ function main() {
     assert_edition "$edition"
     assert_tiup_mirror "$tiup_mirror"
     assert_registry "$registry"
+    assert_template_file "$template_file"
+    assert_output_file "$out_file"
 
     # prepare template file's context.
     : >release-context.yaml
