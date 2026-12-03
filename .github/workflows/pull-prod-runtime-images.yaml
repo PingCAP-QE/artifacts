@@ -8,6 +8,7 @@ on:
       - "dockerfiles/bases/**/*.Dockerfile"
       - "dockerfiles/bases/skaffold.yaml"
       - "!dockerfiles/bases/alpine-glibc/**"
+      - "!dockerfiles/bases/**/release-6.5.Dockerfile"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -26,7 +27,6 @@ jobs:
 
     strategy:
       matrix:
-        module: [default, release-6-5]
         platform: [linux/amd64, linux/arm64]
 
     steps:
@@ -47,11 +47,6 @@ jobs:
         with:
           version: 2.23.0
 
-      - name: Setup manifest-tool
-        run: |
-          curl -L https://github.com/estesp/manifest-tool/releases/download/v2.1.7/binaries-manifest-tool-2.1.7.tar.gz | tar -zxvf - manifest-tool-linux-amd64
-          sudo install manifest-tool-linux-amd64 /usr/local/bin/manifest-tool
-
       - name: Cache layers
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
         with:
@@ -67,6 +62,6 @@ jobs:
             --build-concurrency 1 \
             --cache-artifacts \
             --default-repo ghcr.io/pingcap-qe/bases \
-            --module ${{ matrix.module }} \
+            --module default \
             --platform ${{ matrix.platform }} \
             --push=false
