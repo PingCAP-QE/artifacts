@@ -15,7 +15,7 @@ LABEL org.opencontainers.image.authors="wuhuizuo <wuhuizuo@gmail.com>" \
 # when cutting a release that must pick up new packages. `_git_commit` is injected
 # by skaffold (see dockerfiles/bases/skaffold.yaml), so a new commit also
 # invalidates the layer below instead of silently reusing a cached one.
-ARG _date=20261127
+ARG _date=20261203
 ARG _git_commit=unknown
 ARG PINGCAP_UID=1000
 ARG PINGCAP_GID=2000
