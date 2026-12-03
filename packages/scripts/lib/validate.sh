@@ -131,11 +131,47 @@ assert_src_url() {
     _validate_fail src_url "$url" "host not in ALLOWED_SRC_HOSTS ('$ALLOWED_SRC_HOSTS')"
 }
 
-# tiup mirror argument: the literal --reset, an http(s) URL, or a mirror name.
+# tiup mirror argument: the literal --reset, https on an allowlisted host, a
+# mirror name, or plaintext http only for the one internal mirror that serves
+# no TLS. `tiup mirror clone` bootstraps the trust root of the air-gapped
+# bundle from this origin and the pipeline re-signs the result, so a plaintext
+# or unlisted origin has to fail before anything is fetched.
+#
+# ALLOWED_TIUP_MIRROR_HOSTS: hosts an https mirror may point at.
+# ALLOWED_TIUP_MIRROR_PLAINTEXT: host[:port] entries allowed over http. The
+# product mirror (:8987) and the staging mirror (:8988) are the defaults of
+# PingCAP-QE/ci tekton/v1/pipelines/pingcap-release-ga.yaml and
+# tekton/v1/tasks/release/pingcap-compose-offline-pkgs.yaml; that host answers
+# plaintext only, so listing it here is what keeps the GA release path working.
+: "${ALLOWED_TIUP_MIRROR_HOSTS:=tiup-mirrors.pingcap.com}"
+: "${ALLOWED_TIUP_MIRROR_PLAINTEXT:=tiup.pingcap.net:8987 tiup.pingcap.net:8988}"
 assert_tiup_mirror() {
     local mirror="$1"
+    local rest allowed
     [ "$mirror" = "--reset" ] && return 0
-    [[ "$mirror" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] && return 0
+    case "$mirror" in
+    *..*) _validate_fail tiup_mirror "$mirror" ;;
+    esac
+    if [[ "$mirror" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
+        rest="${mirror#https://}"
+        rest="${rest%%/*}"
+        for allowed in $ALLOWED_TIUP_MIRROR_HOSTS; do
+            # The whole host[:port] has to match: an allowlisted name on another
+            # port is a different origin. The default TLS port stays accepted
+            # for an entry that names no port.
+            [ "$rest" = "$allowed" ] && return 0
+            [ "${rest%:443}" != "$rest" ] && [ "${rest%:443}" = "$allowed" ] && return 0
+        done
+        _validate_fail tiup_mirror "$mirror" "host not in ALLOWED_TIUP_MIRROR_HOSTS ('$ALLOWED_TIUP_MIRROR_HOSTS')"
+    fi
+    if [[ "$mirror" =~ ^http://[A-Za-z0-9._:/-]+$ ]]; then
+        rest="${mirror#http://}"
+        rest="${rest%%/*}"
+        for allowed in $ALLOWED_TIUP_MIRROR_PLAINTEXT; do
+            [ "$rest" = "$allowed" ] && return 0
+        done
+        _validate_fail tiup_mirror "$mirror" "plaintext http is only allowed for '$ALLOWED_TIUP_MIRROR_PLAINTEXT'"
+    fi
     [[ "$mirror" =~ ^[A-Za-z0-9._-]+$ ]] && return 0
     _validate_fail tiup_mirror "$mirror"
 }
