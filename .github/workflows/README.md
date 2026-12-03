@@ -51,8 +51,10 @@ The `image-scan` job runs every Sunday and can be triggered manually with
   publish refreshed packages, change an input (e.g. bump `_date` in
   `bases/pingcap-base/Dockerfile`) so the commit, and therefore the tag,
   changes.
-- The `release-6-5` module still uses the fixed `v1.0.2-old` tag and is
-  rebuilt (overwritten) on every run.
+- PR builds and publishing only run the `default` module. The `release-6-5`
+  base images are retired, so the existing `v1.0.2-old` tag is no longer rebuilt
+  or published. Changes limited to `release-6.5.Dockerfile` files do not trigger
+  these workflows.
 
 ### When the weekly scan fails
 
