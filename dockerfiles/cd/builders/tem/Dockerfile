@@ -73,7 +73,7 @@ RUN make build -C /tem
 RUN /tem/bin/tem --version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/pingcap-base:v2026.11.29-2.g868274e
+FROM ghcr.io/pingcap-qe/bases/pingcap-base:v2026.11.29-12.g81f84ab
 COPY --from=building /tem/bin/tem /tem
 
 WORKDIR /

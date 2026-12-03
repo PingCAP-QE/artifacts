@@ -54,7 +54,7 @@ RUN mkdir /ws/output && mv /ws/release-linux-llvm/tiflash /ws/output/tiflash
 RUN /ws/output/tiflash/tiflash version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/tiflash-base:v2026.11.29-2.g868274e
+FROM ghcr.io/pingcap-qe/bases/tiflash-base:v2026.11.29-12.g81f84ab
 
 ENV LD_LIBRARY_PATH=/tiflash
 COPY --from=building /ws/output/tiflash /tiflash

@@ -41,7 +41,7 @@ RUN GOPROXY=${GOPROXY} make default -C /ws
 RUN /ws/bin/ng-monitoring-server -V
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/ng-monitoring-base:v2026.11.29-2.g868274e
+FROM ghcr.io/pingcap-qe/bases/ng-monitoring-base:v2026.11.29-12.g81f84ab
 COPY --from=building /ws/bin/ng-monitoring-server /ng-monitoring-server
 
 WORKDIR /
