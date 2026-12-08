@@ -43,8 +43,8 @@ tags. Use `--check-config` for offline configuration validation.
 
 ## GitHub Actions
 
-On the default branch, **GAR retention inventory** can be triggered manually or
-runs at 03:17 UTC on Mondays. The cloud job runs only on the default branch
+On the default branch, [**GAR retention inventory**](../.github/workflows/gar-retention-inventory.yaml)
+can be triggered manually or runs at 03:17 UTC on Mondays. The cloud job runs only on the default branch
 of this repository and only when both repository variables are present:
 
 | Variable | Value |

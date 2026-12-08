@@ -7,7 +7,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/workflows/gar-retention-preview.yaml'
+      - '.github/workflows/gar-retention-inventory.yaml'
       - 'packages/gar-retention.json'
       - 'packages/gar-retention.md'
       - '.github/scripts/gar_retention_inventory.py'
@@ -28,13 +28,13 @@ jobs:
         run: |
           python3 -B .github/scripts/gar_retention_inventory.py --check-config
           python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_inventory.py' -v
-      - name: Explain missing live-preview authentication
+      - name: Explain missing live inventory authentication
         if: >-
           github.event_name != 'pull_request' &&
           (vars.GAR_RETENTION_WIF_PROVIDER == '' || vars.GAR_RETENTION_READER_SERVICE_ACCOUNT == '')
-        run: echo 'Live GAR preview skipped. Configure the dedicated read-only WIF provider and service account.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Live GAR inventory skipped. Configure the dedicated read-only WIF provider and service account.' >> "$GITHUB_STEP_SUMMARY"
 
-  preview:
+  inventory:
     needs: test
     if: >-
       github.repository == 'PingCAP-QE/artifacts' &&
@@ -45,6 +45,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 12
     concurrency:
+      # Keep the lock key shared with runs started before the workflow rename.
       group: gar-retention-preview
       cancel-in-progress: false
     permissions:
@@ -64,7 +65,7 @@ jobs:
           access_token_lifetime: 900s
           create_credentials_file: false
           export_environment_variables: false
-      - name: Run the read-only preview and publish aggregate results
+      - name: Run the read-only inventory and publish aggregate results
         shell: bash
         env:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
