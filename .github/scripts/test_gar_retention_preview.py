@@ -1,3 +1,5 @@
+"""Test the read-only retention preview with synthetic GAR responses."""
+
 import hashlib
 import io
 import json

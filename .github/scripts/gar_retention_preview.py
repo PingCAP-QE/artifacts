@@ -295,7 +295,8 @@ def access_token():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "gar-retention.json")
+    config_path = Path(__file__).resolve().parents[2] / "packages" / "gar-retention.json"
+    parser.add_argument("--config", type=Path, default=config_path)
     parser.add_argument("--check-config", action="store_true", help="validate config without reading credentials")
     parser.add_argument("--summary", action="store_true", help="redact tags, commit identifiers and digests")
     args = parser.parse_args()

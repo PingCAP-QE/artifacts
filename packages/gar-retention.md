@@ -37,8 +37,8 @@ With the necessary GAR reader access, log in with `gcloud` and run from the
 repository root:
 
 ```bash
-python3 -B packages/scripts/gar_retention_preview.py --summary
-python3 -B -m unittest discover -s packages/scripts -p 'test_gar_retention_preview.py' -v
+python3 -B .github/scripts/gar_retention_preview.py --summary
+python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_preview.py' -v
 ```
 
 Omit `--summary` only in a trusted terminal to view the reviewed digests and
