@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "mode": "read_only",
+  "registry": {
+    "project": "pingcap-testing-account",
+    "location": "us",
+    "repository": "hub",
+    "image_package": "tikv/pd/image",
+    "binary_package": "tikv/pd/package"
+  },
+  "branch": "master",
+  "profile": "failpoint",
+  "platforms": ["linux_amd64", "linux_arm64"],
+  "retention": {
+    "branch_days": 30,
+    "active_branches": ["master"]
+  },
+  "pilot": {
+    "min_age_days": 90,
+    "max_review_groups": 1
+  }
+}
