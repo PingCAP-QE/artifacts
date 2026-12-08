@@ -4,18 +4,27 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import re
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from gar_retention_preview import (
-    DIGEST, GAR, IDENTIFIER, REPOSITORY, access_token, checked_config,
-    require, time_or_none, verified_manifest,
-)
 
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9-]*")
+REPOSITORY = re.compile(r"[a-z0-9][a-z0-9.-]*")
+PACKAGE = re.compile(r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)*")
+ACCEPT_MANIFEST = ", ".join((
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+))
 
 VERSION = r"v[0-9]+\.[0-9]+\.[0-9]+"
 TAIL = r"(?:-(?P<profile>enterprise|failpoint|next-gen|nextgen))?(?:_(?P<platform>(?:linux|darwin)_(?:amd64|arm64)))?"
@@ -31,10 +40,16 @@ RELEASE_SHAPED = re.compile(VERSION + r"(?:[-_.].+)?")
 INVENTORY_FIELDS = ("versions", "tags", "untagged", "standard_ga", "other_release_shaped", "unclassified_tagged")
 
 
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
 def checked_inventory_config(config):
-    checked_config(config)
-    scope = config["full_inventory"]
-    repos = scope["repositories"]
+    require(type(config["schema_version"]) is int and config["schema_version"] == 2, "unsupported schema")
+    require(config["mode"] == "read_only", "only read_only mode is supported")
+    require(IDENTIFIER.fullmatch(config["project"]), "invalid GAR project")
+    repos = config["repositories"]
     require(isinstance(repos, list) and 1 <= len(repos) <= 30, "invalid repository allowlist")
     coordinates = []
     for repo in repos:
@@ -42,11 +57,118 @@ def checked_inventory_config(config):
         require(IDENTIFIER.fullmatch(pair[0]) and REPOSITORY.fullmatch(pair[1]), "invalid repository coordinates")
         coordinates.append(pair)
     require(len(set(coordinates)) == len(coordinates), "duplicate repository coordinates")
-    age, samples, workers = (scope[k] for k in ("min_review_age_days", "samples_per_repository", "workers"))
+    age, samples, workers = (config[k] for k in ("branch_retention_days", "samples_per_repository", "workers"))
     require(all(type(n) is int for n in (age, samples, workers)), "inventory limits must be integers")
-    require(config["retention"]["branch_days"] <= age <= 3660, "invalid review age")
+    require(30 <= age <= 3660, "invalid review age")
     require(1 <= samples <= 10 and 1 <= workers <= 12, "out of range sample or concurrency limit")
-    return scope
+    return config
+
+
+def time_or_none(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def one_per_key(rows):
+    result = {}
+    for key, value in rows:
+        require(key not in result, "duplicate registry inventory entry")
+        result[key] = value
+    return result
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Do not forward an Authorization header to a redirect target.
+        return None
+
+
+class GAR:
+    def __init__(self, config, token, repository, opener=None):
+        checked_inventory_config(config)
+        require(repository in config["repositories"], "repository is outside the configured scope")
+        require(token and not any(c.isspace() for c in token), "invalid or missing GAR access token")
+        project, location, name = config["project"], repository["location"], repository["name"]
+        self.api = (
+            f"https://artifactregistry.googleapis.com/v1/projects/{project}/locations/{location}/repositories/{name}"
+        )
+        self.registry = f"https://{location}-docker.pkg.dev/v2/{project}/{name}"
+        self.packages = set()
+        self.token = token
+        self.opener = opener if opener is not None else build_opener(NoRedirect()).open
+
+    def get(self, url, accept):
+        request = Request(url, method="GET", headers={"Authorization": f"Bearer {self.token}", "Accept": accept})
+        with self.opener(request, timeout=20) as response:
+            data = response.read(16 * 1024 * 1024 + 1)
+        require(len(data) <= 16 * 1024 * 1024, "GAR response exceeds read limit")
+        return data
+
+    def pages(self, package, kind):
+        if kind == "packages" and package is None:
+            base = f"{self.api}/packages"
+        else:
+            require(package in self.packages and kind in {"tags", "versions"}, "invalid inventory scope")
+            base = f"{self.api}/packages/{quote(package, safe='')}/{kind}"
+        fields = {"packages": "name", "versions": "name,createTime,metadata", "tags": "name,version"}
+        token, seen = None, set()
+        for _ in range(100):
+            query = {"pageSize": 1000, "fields": f"nextPageToken,{kind}({fields[kind]})"}
+            if token:
+                query["pageToken"] = token
+            page = json.loads(self.get(f"{base}?{urlencode(query)}", "application/json"))
+            yield from page.get(kind, [])
+            token = page.get("nextPageToken")
+            if not token:
+                return
+            require(token not in seen, "repeated GAR page token")
+            seen.add(token)
+        raise ValueError("GAR pagination exceeds the inventory limit")
+
+    def discover_packages(self):
+        repository = json.loads(self.get(f"{self.api}?fields=format,mode", "application/json"))
+        require(repository.get("format") == "DOCKER" and repository.get("mode") == "STANDARD_REPOSITORY",
+                "configured scope is not a standard Docker repository")
+        packages = [unquote(row["name"].rsplit("/packages/", 1)[-1]) for row in self.pages(None, "packages")]
+        require(len(packages) == len(set(packages)) and all(PACKAGE.fullmatch(pkg) for pkg in packages),
+                "invalid or duplicate GAR package")
+        self.packages = set(packages)
+        return sorted(packages)
+
+    def list_versions(self, package):
+        return one_per_key((row["name"].rsplit("/", 1)[-1], row) for row in self.pages(package, "versions"))
+
+    def list_tags(self, package):
+        return one_per_key(
+            (unquote(row["name"].rsplit("/", 1)[-1]), row["version"].rsplit("/", 1)[-1])
+            for row in self.pages(package, "tags")
+        )
+
+    def get_manifest(self, package, digest):
+        require(package in self.packages and DIGEST.fullmatch(digest), "invalid manifest scope")
+        return self.get(f"{self.registry}/{package}/manifests/{digest}", ACCEPT_MANIFEST)
+
+
+def verified_manifest(client, row):
+    raw = client.get_manifest(row["package"], row["digest"])
+    require("sha256:" + hashlib.sha256(raw).hexdigest() == row["digest"], "manifest digest mismatch")
+    parsed = json.loads(raw)
+    require(parsed.get("schemaVersion") == 2, "unsupported manifest schema")
+    return parsed, len(raw)
+
+
+def access_token():
+    configured = os.environ.get("GAR_RETENTION_ACCESS_TOKEN")
+    if configured:
+        return configured
+    result = subprocess.run(
+        ["gcloud", "auth", "print-access-token", "--quiet"], capture_output=True, text=True, timeout=25,
+    )
+    require(result.returncode == 0, "could not obtain a gcloud access token")
+    return result.stdout.strip()
 
 
 def versions_and_tags(client, package):
@@ -154,7 +276,7 @@ def review_sample(client, sample):
             actual[d] = platform.get("os", "") + "_" + platform.get("architecture", "")
         if not actual or actual != others:
             return "index_membership_unverified"
-    tags = tag_indexes(client.reread_tags(sample["package"]))
+    tags = tag_indexes(client.list_tags(sample["package"]))
     if any(sorted(tags[row["digest"]]) != row["tags"] for row in versions):
         return "inventory_changed"
     return "review_only"
@@ -169,7 +291,7 @@ def scan(config, token, now, gar_factory=GAR):
             key = f'{repo["location"]}/{repo["name"]}'
             client = gar_factory(config, token, repository=repo)
             packages = client.discover_packages()
-            jobs = {p: pool.submit(scan_package, client, p, now, options["min_review_age_days"]) for p in packages}
+            jobs = {p: pool.submit(scan_package, client, p, now, options["branch_retention_days"]) for p in packages}
             repos[key] = client, jobs
         for key, (client, jobs) in repos.items():
             totals = Counter(dict.fromkeys(INVENTORY_FIELDS, 0))

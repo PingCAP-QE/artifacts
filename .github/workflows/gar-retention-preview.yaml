@@ -10,7 +10,8 @@ on:
       - '.github/workflows/gar-retention-preview.yaml'
       - 'packages/gar-retention.json'
       - 'packages/gar-retention.md'
-      - '.github/scripts/*gar_retention*.py'
+      - '.github/scripts/gar_retention_inventory.py'
+      - '.github/scripts/test_gar_retention_inventory.py'
 
 permissions:
   contents: read
@@ -25,9 +26,8 @@ jobs:
           persist-credentials: false
       - name: Verify configuration and synthetic fixtures
         run: |
-          python3 -B .github/scripts/gar_retention_preview.py --check-config
           python3 -B .github/scripts/gar_retention_inventory.py --check-config
-          python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention*.py' -v
+          python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_inventory.py' -v
       - name: Explain missing live-preview authentication
         if: >-
           github.event_name != 'pull_request' &&

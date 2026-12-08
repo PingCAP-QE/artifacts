@@ -1,13 +1,13 @@
 # GAR retention preview
 
-These are read-only review tools beside the build and delivery configuration.
-They make only `GET` requests to Artifact Registry. They never delete versions,
+This is a read-only inventory tool beside the build and delivery configuration.
+It makes only `GET` requests to Artifact Registry. It never deletes versions,
 move tags, or change repository cleanup policies.
 
 ## Full repository inventory
 
-The Actions workflow uses the full inventory by default. `full_inventory.repositories`
-enumerates the approved standard Docker/OCI repositories. Each configured
+`repositories` in [`gar-retention.json`](./gar-retention.json) enumerates the
+approved standard Docker/OCI repositories in the configured project. Each
 repository is checked with GAR before its packages, versions and tags are
 listed through all pages. Remote caches and non-Docker formats are out of scope.
 To add a newly created repository, review the allowlist and grant the reader
@@ -17,7 +17,7 @@ The report separates versions, tags, untagged versions, standard GA,
 release-shaped variants, unclassified tags, screened build groups, and
 packages with incomplete snapshots. Common `main`, `master` and `release-X.Y`
 build aliases paired with a matching Git describe tag are screened from the
-configured age floor; extra aliases and the latest observed build per stream
+`branch_retention_days` age floor; extra aliases and the latest observed build per stream
 of every detected branch are excluded. Registry timestamps are an age signal,
 not proof of build or release provenance.
 
@@ -28,33 +28,6 @@ The tool does not infer that a digest is unreferenced, attest release history,
 or calculate reclaimable bytes. Incomplete snapshots are reported without
 screening that package. Detailed sample identifiers are local-only.
 
-## Narrow PD cohort pilot
-
-Edit [`gar-retention.json`](./gar-retention.json) to set the repository, exact
-image and binary OCI package paths, branch, build profile and platforms.
-`retention.branch_days` is the retention floor and `pilot.min_age_days` may
-only make the pilot more conservative. `retention.active_branches` protects
-the newest verified build per stream, including ties; rows with uncertain
-timestamps are skipped independently.
-The pilot inspects at most `pilot.max_review_groups` cohorts per run.
-
-The initial pilot examines `master/failpoint` builds of `hub/tikv/pd/image`
-and `hub/tikv/pd/package`, looks back at least 90 days and inspects one build
-cohort. Registry creation time is only an age screen; platform image builds
-also need an old GAR build timestamp. The binary build time still needs
-independent provenance.
-
-The tool pairs an exact branch/commit tag with its matching Git describe
-alias on the same digest. Anything else on a group member, including a GA
-tag or a moving branch alias, excludes the group. It verifies that the OCI
-index references the expected individual platforms, hashes the retrieved
-manifests by digest, and re-reads the group's tag set.
-
-`review_only` means an operator can investigate the group further. It is not
-a deletion list or a storage estimate. Release and consumer evidence,
-references outside the selected cohort, and binary build provenance are not
-attested. No dry-run result is authorization to delete anything.
-
 ## Run locally
 
 With the necessary GAR reader access, log in with `gcloud` and run from the
@@ -62,8 +35,7 @@ repository root:
 
 ```bash
 python3 -B .github/scripts/gar_retention_inventory.py --summary
-python3 -B .github/scripts/gar_retention_preview.py --summary  # narrow PD cohort only
-python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention*.py' -v
+python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_inventory.py' -v
 ```
 
 Omit `--summary` only in a trusted terminal to view the reviewed digests and

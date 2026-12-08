@@ -5,15 +5,24 @@ import io
 import json
 import unittest
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
-from gar_retention_inventory import checked_inventory_config, inventory_summary, review_sample, scan_package
-from gar_retention_preview import GAR
-from test_gar_retention_preview import CONFIG
+from gar_retention_inventory import GAR, checked_inventory_config, inventory_summary, review_sample, scan_package
 
 
 NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)
 OLD = "2026-09-01T00:00:00Z"
 NEW = "2026-12-01T00:00:00Z"
+REPO = {"location": "us", "name": "gcr.io"}
+CONFIG = {
+    "schema_version": 2,
+    "mode": "read_only",
+    "project": "example-builds",
+    "repositories": [REPO],
+    "branch_retention_days": 30,
+    "samples_per_repository": 1,
+    "workers": 1,
+}
 
 
 def digest(n):
@@ -81,6 +90,9 @@ class PackageTest(unittest.TestCase):
 
 
 class ScopeTest(unittest.TestCase):
+    def test_accepts_inventory_config_without_pilot_settings(self):
+        self.assertEqual(checked_inventory_config(CONFIG), CONFIG)
+
     def test_repository_is_verified_before_package_discovery(self):
         repo = {"location": "us", "name": "gcr.io"}
         client = GAR(CONFIG, "test-token", repository=repo,
@@ -103,10 +115,55 @@ class ScopeTest(unittest.TestCase):
 
     def test_duplicate_configured_repository_is_rejected(self):
         repo = {"location": "us", "name": "gcr.io"}
-        config = {**CONFIG, "full_inventory": {"repositories": [repo, repo],
-                  "min_review_age_days": 30, "samples_per_repository": 1, "workers": 1}}
+        config = {**CONFIG, "repositories": [repo, repo]}
         with self.assertRaisesRegex(ValueError, "duplicate repository"):
             checked_inventory_config(config)
+
+    def test_rejects_old_schema_and_mutating_mode(self):
+        with self.assertRaisesRegex(ValueError, "unsupported schema"):
+            checked_inventory_config({**CONFIG, "schema_version": 1})
+        with self.assertRaisesRegex(ValueError, "only read_only"):
+            checked_inventory_config({**CONFIG, "mode": "apply"})
+
+    def test_paginated_inventory_and_manifest_calls_are_get_only(self):
+        d = digest(1)
+        requests = []
+
+        def get(req, timeout):
+            requests.append(req)
+            url = urlsplit(req.full_url)
+            if url.path.endswith("/versions"):
+                self.assertIn("/packages/a%2Fb/", url.path)
+                if parse_qs(url.query).get("pageToken") == ["next"]:
+                    return io.BytesIO(b'{"versions":[]}')
+                return io.BytesIO(json.dumps({"versions": [{"name": f"packages/a/versions/{d}"}],
+                                              "nextPageToken": "next"}).encode())
+            if "/manifests/" in url.path:
+                self.assertEqual(url.hostname, "us-docker.pkg.dev")
+                return io.BytesIO(b"manifest")
+            if url.path.endswith("/packages"):
+                return io.BytesIO(b'{"packages":[{"name":"repositories/gcr.io/packages/a%2Fb"}]}')
+            return io.BytesIO(b'{"mode":"STANDARD_REPOSITORY","format":"DOCKER"}')
+
+        gar = GAR(CONFIG, "test-token", repository=REPO, opener=get)
+        self.assertEqual(gar.discover_packages(), ["a/b"])
+        self.assertEqual(set(gar.list_versions("a/b")), {d})
+        self.assertEqual(gar.get_manifest("a/b", d), b"manifest")
+        self.assertEqual(len(requests), 5)
+        self.assertTrue(all(r.get_method() == "GET" and r.get_header("Authorization") == "Bearer test-token"
+                            for r in requests))
+        with self.assertRaisesRegex(ValueError, "invalid inventory scope"):
+            gar.list_tags("unconfigured")
+
+    def test_repeated_page_token_is_rejected(self):
+        def get(req, timeout):
+            if urlsplit(req.full_url).path.endswith("/packages"):
+                return io.BytesIO(b'{"nextPageToken":"same"}')
+            return io.BytesIO(b'{"mode":"STANDARD_REPOSITORY","format":"DOCKER"}')
+
+        gar = GAR(CONFIG, "test-token", repository=REPO, opener=get)
+        with self.assertRaisesRegex(ValueError, "repeated GAR page token"):
+            gar.discover_packages()
 
     def test_public_output_only_has_aggregate_counts(self):
         raw = {"mode": "read_only", "repositories": {"us/hub": {"samples": [{"build": "123abcd"}],
@@ -126,10 +183,34 @@ class ScopeTest(unittest.TestCase):
             def get_manifest(self, package, digest):
                 return raw
 
-            def reread_tags(self, package):
+            def list_tags(self, package):
                 return {"old": d, "new-ga": d}
 
         self.assertEqual(review_sample(Registry(), sample), "inventory_changed")
+
+    def test_corrupt_manifest_is_rejected(self):
+        class Registry:
+            def get_manifest(self, package, digest):
+                return b'{"schemaVersion":2}'
+
+        sample = {"package": "a/b", "versions": [
+            {"package": "a/b", "digest": digest(1), "platform": "linux_amd64", "tags": ["old"]}]}
+        with self.assertRaisesRegex(ValueError, "manifest digest mismatch"):
+            review_sample(Registry(), sample)
+
+    def test_index_with_unverified_children_is_skipped(self):
+        raw = json.dumps({"schemaVersion": 2, "manifests": [
+            {"digest": digest(1), "size": 100, "platform": {"os": "linux", "architecture": "amd64"}}
+        ]}).encode()
+        d = "sha256:" + hashlib.sha256(raw).hexdigest()
+
+        class Registry:
+            def get_manifest(self, package, digest):
+                return raw
+
+        sample = {"package": "a/b", "versions": [
+            {"package": "a/b", "digest": d, "platform": "unsuffixed", "tags": ["old"]}]}
+        self.assertEqual(review_sample(Registry(), sample), "index_membership_unverified")
 
 
 if __name__ == "__main__":
