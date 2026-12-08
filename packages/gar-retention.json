@@ -18,5 +18,20 @@
   "pilot": {
     "min_age_days": 90,
     "max_review_groups": 1
+  },
+  "full_inventory": {
+    "repositories": [
+      {"location": "us", "name": "dev"},
+      {"location": "us", "name": "gcr.io"},
+      {"location": "us", "name": "hotfix"},
+      {"location": "us", "name": "hub"},
+      {"location": "us", "name": "hub-enterprise"},
+      {"location": "us", "name": "internal"},
+      {"location": "us", "name": "serverless"},
+      {"location": "us", "name": "tidbx"}
+    ],
+    "min_review_age_days": 30,
+    "samples_per_repository": 2,
+    "workers": 8
   }
 }

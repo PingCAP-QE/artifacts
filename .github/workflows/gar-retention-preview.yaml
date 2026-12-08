@@ -10,7 +10,7 @@ on:
       - '.github/workflows/gar-retention-preview.yaml'
       - 'packages/gar-retention.json'
       - 'packages/gar-retention.md'
-      - '.github/scripts/*gar_retention_preview.py'
+      - '.github/scripts/*gar_retention*.py'
 
 permissions:
   contents: read
@@ -26,7 +26,8 @@ jobs:
       - name: Verify configuration and synthetic fixtures
         run: |
           python3 -B .github/scripts/gar_retention_preview.py --check-config
-          python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_preview.py' -v
+          python3 -B .github/scripts/gar_retention_inventory.py --check-config
+          python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention*.py' -v
       - name: Explain missing live-preview authentication
         if: >-
           github.event_name != 'pull_request' &&
@@ -42,7 +43,7 @@ jobs:
       vars.GAR_RETENTION_WIF_PROVIDER != '' &&
       vars.GAR_RETENTION_READER_SERVICE_ACCOUNT != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     concurrency:
       group: gar-retention-preview
       cancel-in-progress: false
@@ -69,7 +70,7 @@ jobs:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
-          python3 -B .github/scripts/gar_retention_preview.py --summary > "$RUNNER_TEMP/gar-retention-summary.json"
+          python3 -B .github/scripts/gar_retention_inventory.py --summary > "$RUNNER_TEMP/gar-retention-summary.json"
           {
             echo '### GAR retention preview (read-only)'
             echo '```json'

@@ -1,10 +1,34 @@
 # GAR retention preview
 
-This is a read-only review pilot beside the build and delivery configuration.
-It makes only `GET` requests to Artifact Registry. It never deletes versions,
-moves tags, or changes repository cleanup policies.
+These are read-only review tools beside the build and delivery configuration.
+They make only `GET` requests to Artifact Registry. They never delete versions,
+move tags, or change repository cleanup policies.
 
-## Configure the scope
+## Full repository inventory
+
+The Actions workflow uses the full inventory by default. `full_inventory.repositories`
+enumerates the approved standard Docker/OCI repositories. Each configured
+repository is checked with GAR before its packages, versions and tags are
+listed through all pages. Remote caches and non-Docker formats are out of scope.
+To add a newly created repository, review the allowlist and grant the reader
+access at that repository, not at project scope.
+
+The report separates versions, tags, untagged versions, standard GA,
+release-shaped variants, unclassified tags, screened build groups, and
+packages with incomplete snapshots. Common `main`, `master` and `release-X.Y`
+build aliases paired with a matching Git describe tag are screened from the
+configured age floor; extra aliases and the latest observed build per stream
+of every detected branch are excluded. Registry timestamps are an age signal,
+not proof of build or release provenance.
+
+All discovered packages are inventoried on each run. A rotating weekly sample
+of at most `samples_per_repository` screened groups receives manifest digest,
+index-membership and fresh tag checks. The sample is not a deletion list.
+The tool does not infer that a digest is unreferenced, attest release history,
+or calculate reclaimable bytes. Incomplete snapshots are reported without
+screening that package. Detailed sample identifiers are local-only.
+
+## Narrow PD cohort pilot
 
 Edit [`gar-retention.json`](./gar-retention.json) to set the repository, exact
 image and binary OCI package paths, branch, build profile and platforms.
@@ -37,8 +61,9 @@ With the necessary GAR reader access, log in with `gcloud` and run from the
 repository root:
 
 ```bash
-python3 -B .github/scripts/gar_retention_preview.py --summary
-python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_preview.py' -v
+python3 -B .github/scripts/gar_retention_inventory.py --summary
+python3 -B .github/scripts/gar_retention_preview.py --summary  # narrow PD cohort only
+python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention*.py' -v
 ```
 
 Omit `--summary` only in a trusted terminal to view the reviewed digests and
@@ -55,8 +80,8 @@ of this repository and only when both repository variables are present:
 | `GAR_RETENTION_WIF_PROVIDER` | Full Google Cloud Workload Identity Federation provider resource name |
 | `GAR_RETENTION_READER_SERVICE_ACCOUNT` | Dedicated GAR read-only service account email |
 
-Bind that service account to `roles/artifactregistry.reader` on the target
-repository, and restrict WIF impersonation to this repository, the default
+Bind that service account to `roles/artifactregistry.reader` on each configured
+GAR repository, and restrict WIF impersonation to this GitHub repository, the default
 branch and this workflow. Do not reuse a publishing identity or provide a
 service account key. The workflow uses an in-memory short-lived access token.
 Until configured, runs validate the fixtures and report that live preview

@@ -16,7 +16,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9-]*")
-PACKAGE = re.compile(r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)+")
+REPOSITORY = re.compile(r"[a-z0-9][a-z0-9.-]*")
+PACKAGE = re.compile(r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)*")
 BRANCH = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*")
 ACCEPT_MANIFEST = ", ".join((
     "application/vnd.oci.image.index.v1+json",
@@ -40,8 +41,9 @@ def checked_config(config):
     require(type(config["schema_version"]) is int and config["schema_version"] == 1, "unsupported schema")
     require(config["mode"] == "read_only", "only read_only mode is supported")
     registry = config["registry"]
-    for key in ("project", "location", "repository"):
+    for key in ("project", "location"):
         require(IDENTIFIER.fullmatch(registry[key]), f"invalid registry {key}")
+    require(REPOSITORY.fullmatch(registry["repository"]), "invalid registry repository")
     for key in ("image_package", "binary_package"):
         require(PACKAGE.fullmatch(registry[key]), f"invalid registry {key}")
     require(registry["image_package"] != registry["binary_package"], "the two packages must differ")
@@ -85,13 +87,17 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GAR:
-    def __init__(self, config, token, opener=None):
+    def __init__(self, config, token, opener=None, repository=None):
         require(token and not any(c.isspace() for c in token), "invalid or missing GAR access token")
         registry = checked_config(config)["registry"]
         p, loc, repo = (registry[k] for k in ("project", "location", "repository"))
+        if repository is not None:
+            loc, repo = repository["location"], repository["name"]
+            require(IDENTIFIER.fullmatch(loc) and REPOSITORY.fullmatch(repo), "invalid repository coordinates")
         self.api = f"https://artifactregistry.googleapis.com/v1/projects/{p}/locations/{loc}/repositories/{repo}"
         self.registry = f"https://{loc}-docker.pkg.dev/v2/{p}/{repo}"
-        self.packages = {registry[k] for k in ("image_package", "binary_package")}
+        self.packages = ({registry[k] for k in ("image_package", "binary_package")}
+                         if repository is None else set())
         self.token = token
         self.opener = opener if opener is not None else build_opener(NoRedirect()).open
 
@@ -103,11 +109,15 @@ class GAR:
         return data
 
     def pages(self, package, kind):
-        require(package in self.packages and kind in {"tags", "versions"}, "invalid inventory scope")
-        base = f"{self.api}/packages/{quote(package, safe='')}/{kind}"
+        if kind == "packages" and package is None:
+            base = f"{self.api}/packages"
+        else:
+            require(package in self.packages and kind in {"tags", "versions"}, "invalid inventory scope")
+            base = f"{self.api}/packages/{quote(package, safe='')}/{kind}"
+        fields = {"packages": "name", "versions": "name,createTime,metadata", "tags": "name,version"}
         token, seen = None, set()
         for _ in range(100):
-            query = {"pageSize": 1000}
+            query = {"pageSize": 1000, "fields": f"nextPageToken,{kind}({fields[kind]})"}
             if token:
                 query["pageToken"] = token
             page = json.loads(self.get(f"{base}?{urlencode(query)}", "application/json"))
@@ -118,6 +128,16 @@ class GAR:
             require(token not in seen, "repeated GAR page token")
             seen.add(token)
         raise ValueError("GAR pagination exceeds pilot limit")
+
+    def discover_packages(self):
+        repository = json.loads(self.get(f"{self.api}?fields=format,mode", "application/json"))
+        require(repository.get("format") == "DOCKER" and repository.get("mode") == "STANDARD_REPOSITORY",
+                "configured scope is not a standard Docker repository")
+        packages = [unquote(r["name"].rsplit("/packages/", 1)[-1]) for r in self.pages(None, "packages")]
+        require(len(packages) == len(set(packages)) and all(PACKAGE.fullmatch(p) for p in packages),
+                "invalid or duplicate GAR package")
+        self.packages = set(packages)
+        return sorted(packages)
 
     def list_versions(self, package):
         return one_per_key((r["name"].rsplit("/", 1)[-1], r) for r in self.pages(package, "versions"))
