@@ -1,4 +1,4 @@
-# GAR retention preview
+# GAR retention inventory
 
 This is a read-only inventory tool beside the build and delivery configuration.
 It makes only `GET` requests to Artifact Registry. It never deletes versions,
@@ -43,7 +43,7 @@ tags. Use `--check-config` for offline configuration validation.
 
 ## GitHub Actions
 
-On the default branch, **GAR retention preview** can be triggered manually or
+On the default branch, **GAR retention inventory** can be triggered manually or
 runs at 03:17 UTC on Mondays. The cloud job runs only on the default branch
 of this repository and only when both repository variables are present:
 

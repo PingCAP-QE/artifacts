@@ -1,4 +1,4 @@
-name: GAR retention preview
+name: GAR retention inventory
 
 on:
   workflow_dispatch:
@@ -72,7 +72,7 @@ jobs:
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
           python3 -B .github/scripts/gar_retention_inventory.py --summary > "$RUNNER_TEMP/gar-retention-summary.json"
           {
-            echo '### GAR retention preview (read-only)'
+            echo '### GAR retention inventory (read-only)'
             echo '```json'
             cat "$RUNNER_TEMP/gar-retention-summary.json"
             echo '```'
