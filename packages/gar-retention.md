@@ -1,74 +1,63 @@
-# GAR retention inventory and tag-cleanup dry-run
+# GAR retention full dry-run
 
-This is a read-only inventory and bounded tag-cleanup dry-run tool beside the
-build and delivery configuration. It makes only `GET` requests to Artifact
-Registry. It never deletes versions, removes tags, or changes repository
-cleanup policies.
+The retention job is a **full, read-only tag cleanup dry-run**. It uses Deno
+and the GAR REST API to enumerate every configured package, version and tag,
+then evaluates the configured rules. It never calls `tags.delete`, changes a
+repository cleanup policy, or deletes a version.
 
-The configured `dry_run` mode identifies a bounded weekly sample of old build
-groups whose manifest/index references and current tag aliases were rechecked.
-The Action summary lists the tag aliases that a later, separately approved
-deletion step could remove. `delete_requests_sent` must remain `0`; the dry-run
-does not need or receive GAR write permission.
+## Configuration
 
-## Full repository inventory
+[`gar-retention.yaml`](./gar-retention.yaml) contains the repository allowlist
+and ordered rules. A rule can configure:
 
-`repositories` in [`gar-retention.json`](./gar-retention.json) enumerates the
-approved standard Docker/OCI repositories in the configured project. Each
-repository is checked with GAR before its packages, versions and tags are
-listed through all pages. Remote caches and non-Docker formats are out of scope.
-To add a newly created repository, review the allowlist and grant the reader
-access at that repository, not at project scope.
+- `include_tag_patterns` and `exclude_tag_patterns` for tag matching;
+- `older_than_days`, based on the GAR version `createTime`;
+- `keep_latest_per_stream`, where a stream is branch/profile/platform;
+- `keep_tag_patterns` for formal releases and other protected aliases;
+- `delete_aliases: group`, which reports the complete verified build/describe
+  alias group rather than removing only one alias.
 
-The report separates versions, tags, untagged versions, standard GA,
-release-shaped variants, unclassified tags, screened build groups, and
-packages with incomplete snapshots. Common `main`, `master` and `release-X.Y`
-build aliases paired with a matching Git describe tag are screened from the
-`branch_retention_days` age floor; extra aliases and the latest observed build per stream
-of every detected branch are excluded. Registry timestamps are an age signal,
-not proof of build or release provenance.
+Keep and safety checks win over deletion matches. A candidate must have an
+exact build/describe pair with no extra alias, be older than the rule threshold,
+and not be among the newest configured groups for any of its streams. The job
+only reports candidates; `delete_requests_sent` is always `0`.
 
-All discovered packages are inventoried on each run. A rotating weekly sample
-of at most `samples_per_repository` screened groups receives manifest digest,
-index-membership and fresh tag checks. The sample is a bounded dry-run plan,
-not an execution request or a complete deletion list. A candidate group is
-listed only when each reviewed digest has the expected build/describe alias pair
-and no extra alias. Formal release tags, floating aliases, incomplete snapshots,
-unverified dependencies and the latest build of every detected branch stream
-remain excluded.
-The tool does not infer that a digest is unreferenced, attest release history,
-or calculate reclaimable bytes. Incomplete snapshots are reported without
-screening that package. Detailed sample identifiers are local-only.
+## Action report
+
+The `GAR retention inventory` workflow produces three report sections in the
+Action Summary:
+
+1. total counts for repositories, packages, versions, tags, groups and
+   candidate tags;
+2. one row per package with candidate and keep counts;
+3. expandable tag-level details showing the first configured set of tags that
+   would be deleted, together with its digest, rule, build and creation time;
+   the complete detail set is in the artifact.
+
+The complete JSON report is also uploaded as the short-lived
+`gar-retention-dry-run-<run_id>` artifact, so a large full scan does not depend
+on the Summary page's rendering limit.
+
+Execution settings are deliberately outside the policy file. The workflow sets
+`GAR_RETENTION_WORKERS` for request concurrency and
+`GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS` for the amount of tag detail rendered
+in the Summary. They can also be supplied as `--workers` and
+`--summary-max-tag-details` when running locally.
 
 ## Run locally
 
-With the necessary GAR reader access, log in with `gcloud` and run from the
-repository root:
+With GAR Reader access and Deno 2.8.3:
 
 ```bash
-python3 -B .github/scripts/gar_retention_inventory.py --summary
-python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_inventory.py' -v
+deno check .github/scripts/gar_retention_inventory.ts
+deno test --allow-read .github/scripts/test_gar_retention_inventory.ts
+deno run --allow-net --allow-env --allow-read --allow-run=gcloud \
+  .github/scripts/gar_retention_inventory.ts --summary
 ```
 
-Omit `--summary` only in a trusted terminal to view the reviewed digests and
-tags. Use `--check-config` for offline configuration validation.
+Use `--check-config` for offline validation. Use `--render-summary REPORT`
+to render a saved JSON report as GitHub-style Markdown.
 
-## GitHub Actions
-
-On the default branch, [**GAR retention inventory**](../.github/workflows/gar-retention-inventory.yaml)
-can be triggered manually or runs at 03:17 UTC on Mondays. The cloud job runs only on the default branch
-of this repository and only when both repository variables are present:
-
-| Variable | Value |
-| --- | --- |
-| `GAR_RETENTION_WIF_PROVIDER` | Full Google Cloud Workload Identity Federation provider resource name |
-| `GAR_RETENTION_READER_SERVICE_ACCOUNT` | Dedicated GAR read-only service account email |
-
-Bind that service account to `roles/artifactregistry.reader` on each configured
-GAR repository, and restrict WIF impersonation to this GitHub repository, the default
-branch and this workflow. Do not reuse a publishing identity or provide a
-service account key. The workflow uses an in-memory short-lived access token.
-Until configured, runs validate the fixtures and report that live preview
-was skipped. PR runs do not get GCP credentials. The hosted report shows
-inventory counts plus the bounded dry-run tag plan; it does not upload a full
-inventory or send any tag deletion request.
+The workflow uses the dedicated WIF identity with GAR Reader access only. A
+future execution mode would require a separately approved identity with
+`artifactregistry.tags.delete`; the current workflow has no such permission.
