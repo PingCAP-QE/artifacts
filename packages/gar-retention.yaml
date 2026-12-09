@@ -38,4 +38,3 @@ policies:
     older_than_days: 90
     keep_latest_per_stream: 2
     delete_aliases: group
-
