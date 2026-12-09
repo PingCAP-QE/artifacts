@@ -65,7 +65,7 @@ jobs:
           access_token_lifetime: 900s
           create_credentials_file: false
           export_environment_variables: false
-      - name: Run the read-only inventory and publish aggregate results
+      - name: Run the tag-cleanup dry-run and publish aggregate results
         shell: bash
         env:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
@@ -73,7 +73,8 @@ jobs:
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
           python3 -B .github/scripts/gar_retention_inventory.py --summary > "$RUNNER_TEMP/gar-retention-summary.json"
           {
-            echo '### GAR retention inventory (read-only)'
+            echo '### GAR tag cleanup dry-run (no deletion)'
+            echo 'Only reviewed build/describe aliases are listed. No GAR tag DELETE request is made.'
             echo '```json'
             cat "$RUNNER_TEMP/gar-retention-summary.json"
             echo '```'

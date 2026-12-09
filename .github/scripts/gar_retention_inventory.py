@@ -1,4 +1,4 @@
-"""Read-only inventory and bounded build review across GAR repositories."""
+"""Read-only inventory and bounded GAR tag-cleanup dry-run across repositories."""
 
 import argparse
 import concurrent.futures
@@ -47,7 +47,7 @@ def require(condition, reason):
 
 def checked_inventory_config(config):
     require(type(config["schema_version"]) is int and config["schema_version"] == 2, "unsupported schema")
-    require(config["mode"] == "read_only", "only read_only mode is supported")
+    require(config["mode"] in {"read_only", "dry_run"}, "only read_only or dry_run mode is supported")
     require(IDENTIFIER.fullmatch(config["project"]), "invalid GAR project")
     repos = config["repositories"]
     require(isinstance(repos, list) and 1 <= len(repos) <= 30, "invalid repository allowlist")
@@ -282,6 +282,39 @@ def review_sample(client, sample):
     return "review_only"
 
 
+def dry_run_plan(sample):
+    """Return only verified tag aliases that a future delete run could remove.
+
+    A reviewed sample is eligible only when every digest has exactly the
+    expected build/describe alias pair.  That is enforced by scan_package's
+    ``exact`` check before a sample is created and by review_sample's fresh tag
+    snapshot check.  This function deliberately emits tags, not digests: the
+    next stage is still a report-only plan and never sends a DELETE request.
+    """
+    tags = sorted({tag for version in sample["versions"] for tag in version["tags"]})
+    require(tags and all(BUILD.fullmatch(tag) or DESCRIBE.fullmatch(tag) for tag in tags),
+            "dry-run sample contains an unrecognized tag")
+    return {
+        "package": sample["package"],
+        "branch": sample["branch"],
+        "profile": sample["profile"],
+        "build": sample["build"],
+        "candidate_tags": tags,
+        "candidate_tag_count": len(tags),
+        "action": "would_remove_tag",
+    }
+
+
+def dry_run_summary(samples):
+    candidates = [dry_run_plan(sample) for sample in samples]
+    return {
+        "candidate_groups": len(candidates),
+        "candidate_tags": sum(row["candidate_tag_count"] for row in candidates),
+        "candidates": candidates,
+        "delete_requests_sent": 0,
+    }
+
+
 def scan(config, token, now, gar_factory=GAR):
     options = checked_inventory_config(config)
     reports = {}
@@ -316,14 +349,22 @@ def scan(config, token, now, gar_factory=GAR):
                     rejected[decision] += 1
                     continue
                 reviewed.append({**{k: v for k, v in sample.items() if k != "rank"}, "decision": decision})
-            reports[key] = {
+            report = {
                 "packages": len(jobs), "packages_with_incomplete_snapshots": incomplete,
                 "inventory": dict(totals), "screened_groups": screened,
                 "reviewed_samples": len(reviewed), "skipped_samples": dict(rejected), "samples": reviewed,
             }
+            if options["mode"] == "dry_run":
+                report["dry_run"] = dry_run_summary(reviewed)
+            reports[key] = report
+    limitations = ["age_based_on_registry_metadata", "no_reclaimable_bytes_estimate"]
+    if options["mode"] == "dry_run":
+        limitations.extend(("bounded_review_sample", "no_tag_delete_requests"))
+    else:
+        limitations.append("not_a_deletion_list")
     return {
-        "mode": "read_only", "observed_at": now.isoformat(), "repositories": reports,
-        "limitations": ["age_based_on_registry_metadata", "not_a_deletion_list", "no_reclaimable_bytes_estimate"],
+        "mode": options["mode"], "observed_at": now.isoformat(), "repositories": reports,
+        "limitations": limitations,
     }
 
 
@@ -346,7 +387,7 @@ def main():
         config = json.loads(args.config.read_text(encoding="utf-8"))
         checked_inventory_config(config)
         if args.check_config:
-            print("Full GAR inventory configuration is valid (read-only).")
+            print("Full GAR inventory configuration is valid (read-only/dry-run; no tag deletion).")
             return
         report = scan(config, access_token(), datetime.now(timezone.utc))
     except URLError as error:
