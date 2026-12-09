@@ -10,8 +10,8 @@ on:
       - '.github/workflows/gar-retention-inventory.yaml'
       - 'packages/gar-retention.json'
       - 'packages/gar-retention.md'
-      - '.github/scripts/gar_retention_inventory.py'
-      - '.github/scripts/test_gar_retention_inventory.py'
+      - '.github/scripts/gar_retention_inventory.ts'
+      - '.github/scripts/test_gar_retention_inventory.ts'
 
 permissions:
   contents: read
@@ -24,10 +24,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.8.3
       - name: Verify configuration and synthetic fixtures
         run: |
-          python3 -B .github/scripts/gar_retention_inventory.py --check-config
-          python3 -B -m unittest discover -s .github/scripts -p 'test_gar_retention_inventory.py' -v
+          deno check .github/scripts/gar_retention_inventory.ts
+          deno test --allow-read .github/scripts/test_gar_retention_inventory.ts
+          deno run --allow-read .github/scripts/gar_retention_inventory.ts --check-config
       - name: Explain missing live inventory authentication
         if: >-
           github.event_name != 'pull_request' &&
@@ -43,7 +47,7 @@ jobs:
       vars.GAR_RETENTION_WIF_PROVIDER != '' &&
       vars.GAR_RETENTION_READER_SERVICE_ACCOUNT != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     concurrency:
       # Keep the lock key shared with runs started before the workflow rename.
       group: gar-retention-preview
@@ -55,6 +59,9 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.8.3
       - name: Obtain a short-lived read-only GAR token
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -71,11 +78,14 @@ jobs:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
-          python3 -B .github/scripts/gar_retention_inventory.py --summary > "$RUNNER_TEMP/gar-retention-summary.json"
-          {
-            echo '### GAR tag cleanup dry-run (no deletion)'
-            echo 'Only reviewed build/describe aliases are listed. No GAR tag DELETE request is made.'
-            echo '```json'
-            cat "$RUNNER_TEMP/gar-retention-summary.json"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          deno run --allow-net --allow-env --allow-read .github/scripts/gar_retention_inventory.ts \
+            --summary > "$RUNNER_TEMP/gar-retention-dry-run.json"
+          deno run --allow-read .github/scripts/gar_retention_inventory.ts \
+            --render-summary "$RUNNER_TEMP/gar-retention-dry-run.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload full dry-run report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gar-retention-dry-run-${{ github.run_id }}
+          path: ${{ runner.temp }}/gar-retention-dry-run.json
+          if-no-files-found: error
+          retention-days: 14

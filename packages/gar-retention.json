@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "mode": "dry_run",
   "project": "pingcap-testing-account",
   "repositories": [
@@ -12,7 +12,19 @@
     {"location": "us", "name": "serverless"},
     {"location": "us", "name": "tidbx"}
   ],
-  "branch_retention_days": 30,
-  "samples_per_repository": 2,
-  "workers": 8
+  "policies": [
+    {
+      "name": "historical-branch-builds",
+      "repository_patterns": ["^us/(dev|gcr\\.io|hotfix|hub|hub-enterprise|internal|serverless|tidbx)$"],
+      "package_patterns": ["^.*$"],
+      "include_tag_patterns": ["^(main|master|release-[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)-[0-9a-f]{7,12}(?:-(?:enterprise|failpoint|next-gen|nextgen))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$"],
+      "exclude_tag_patterns": ["^feature-", "^dedicated-"],
+      "keep_tag_patterns": ["^v[0-9]+\\.", "^release-", "^hotfix-"],
+      "older_than_days": 90,
+      "keep_latest_per_stream": 2,
+      "delete_aliases": "group"
+    }
+  ],
+  "workers": 12,
+  "summary_max_tag_details": 1000
 }
