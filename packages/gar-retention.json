@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "mode": "read_only",
+  "mode": "dry_run",
   "project": "pingcap-testing-account",
   "repositories": [
     {"location": "us", "name": "dev"},

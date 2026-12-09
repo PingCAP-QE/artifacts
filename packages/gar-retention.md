@@ -1,8 +1,15 @@
-# GAR retention inventory
+# GAR retention inventory and tag-cleanup dry-run
 
-This is a read-only inventory tool beside the build and delivery configuration.
-It makes only `GET` requests to Artifact Registry. It never deletes versions,
-move tags, or change repository cleanup policies.
+This is a read-only inventory and bounded tag-cleanup dry-run tool beside the
+build and delivery configuration. It makes only `GET` requests to Artifact
+Registry. It never deletes versions, removes tags, or changes repository
+cleanup policies.
+
+The configured `dry_run` mode identifies a bounded weekly sample of old build
+groups whose manifest/index references and current tag aliases were rechecked.
+The Action summary lists the tag aliases that a later, separately approved
+deletion step could remove. `delete_requests_sent` must remain `0`; the dry-run
+does not need or receive GAR write permission.
 
 ## Full repository inventory
 
@@ -23,7 +30,12 @@ not proof of build or release provenance.
 
 All discovered packages are inventoried on each run. A rotating weekly sample
 of at most `samples_per_repository` screened groups receives manifest digest,
-index-membership and fresh tag checks. The sample is not a deletion list.
+index-membership and fresh tag checks. The sample is a bounded dry-run plan,
+not an execution request or a complete deletion list. A candidate group is
+listed only when each reviewed digest has the expected build/describe alias pair
+and no extra alias. Formal release tags, floating aliases, incomplete snapshots,
+unverified dependencies and the latest build of every detected branch stream
+remain excluded.
 The tool does not infer that a digest is unreferenced, attest release history,
 or calculate reclaimable bytes. Incomplete snapshots are reported without
 screening that package. Detailed sample identifiers are local-only.
@@ -58,4 +70,5 @@ branch and this workflow. Do not reuse a publishing identity or provide a
 service account key. The workflow uses an in-memory short-lived access token.
 Until configured, runs validate the fixtures and report that live preview
 was skipped. PR runs do not get GCP credentials. The hosted report shows
-aggregate counts only; it does not upload inventory, tag or digest lists.
+inventory counts plus the bounded dry-run tag plan; it does not upload a full
+inventory or send any tag deletion request.

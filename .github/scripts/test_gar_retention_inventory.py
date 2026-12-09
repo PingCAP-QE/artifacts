@@ -7,7 +7,9 @@ import unittest
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-from gar_retention_inventory import GAR, checked_inventory_config, inventory_summary, review_sample, scan_package
+from gar_retention_inventory import (
+    GAR, checked_inventory_config, dry_run_plan, inventory_summary, review_sample, scan_package,
+)
 
 
 NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)
@@ -93,6 +95,10 @@ class ScopeTest(unittest.TestCase):
     def test_accepts_inventory_config_without_pilot_settings(self):
         self.assertEqual(checked_inventory_config(CONFIG), CONFIG)
 
+    def test_accepts_dry_run_mode_without_write_capability(self):
+        config = {**CONFIG, "mode": "dry_run"}
+        self.assertEqual(checked_inventory_config(config), config)
+
     def test_repository_is_verified_before_package_discovery(self):
         repo = {"location": "us", "name": "gcr.io"}
         client = GAR(CONFIG, "test-token", repository=repo,
@@ -122,8 +128,27 @@ class ScopeTest(unittest.TestCase):
     def test_rejects_old_schema_and_mutating_mode(self):
         with self.assertRaisesRegex(ValueError, "unsupported schema"):
             checked_inventory_config({**CONFIG, "schema_version": 1})
-        with self.assertRaisesRegex(ValueError, "only read_only"):
+        with self.assertRaisesRegex(ValueError, "only read_only or dry_run"):
             checked_inventory_config({**CONFIG, "mode": "apply"})
+
+    def test_dry_run_plan_contains_only_tag_aliases_and_no_digest(self):
+        sample = {
+            "package": "example/build",
+            "branch": "master",
+            "profile": "failpoint",
+            "build": "aaaaaaa",
+            "versions": [{
+                "digest": digest(1),
+                "tags": [
+                    "master-aaaaaaa-failpoint_linux_amd64",
+                    "v9.0.0-beta.2.pre-11-gaaaaaaa123-failpoint_linux_amd64",
+                ],
+            }],
+        }
+        plan = dry_run_plan(sample)
+        self.assertEqual(plan["candidate_tag_count"], 2)
+        self.assertEqual(plan["action"], "would_remove_tag")
+        self.assertNotIn("sha256:", json.dumps(plan))
 
     def test_paginated_inventory_and_manifest_calls_are_get_only(self):
         d = digest(1)
