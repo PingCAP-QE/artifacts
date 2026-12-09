@@ -1,5 +1,7 @@
 /** Full, read-only GAR tag-retention dry-run. */
 
+import { parse as parseYaml } from "npm:yaml@2.9.1";
+
 type Repository = { location: string; name: string };
 type Policy = {
   name: string;
@@ -18,9 +20,8 @@ type Config = {
   project: string;
   repositories: Repository[];
   policies: Policy[];
-  workers: number;
-  summary_max_tag_details: number;
 };
+type RuntimeOptions = { workers: number; summaryMaxTagDetails: number };
 type Version = { createTime?: string; metadata?: { buildTime?: string } };
 type Tag = { version: string };
 type Build = { branch: string; sha: string; profile: string; platform: string };
@@ -73,11 +74,19 @@ function validateConfig(raw: unknown): Config {
     requireValue(Number.isInteger(policy.keep_latest_per_stream) && policy.keep_latest_per_stream >= 0 && policy.keep_latest_per_stream <= 100, "invalid keep count");
     requireValue(policy.delete_aliases === "group", "only group tag deletion is supported");
   }
-  const workers = Number(c.workers);
-  requireValue(Number.isInteger(workers) && workers >= 1 && workers <= 24, "invalid worker count");
-  const summaryMax = Number(c.summary_max_tag_details);
-  requireValue(Number.isInteger(summaryMax) && summaryMax >= 100 && summaryMax <= 10000, "invalid summary tag detail limit");
   return c as Config;
+}
+
+function runtimeOptions(args: string[]): RuntimeOptions {
+  const value = (flag: string, env: string, fallback: string) => {
+    const index = args.indexOf(flag);
+    return index >= 0 ? args[index + 1] : Deno.env.get(env) ?? fallback;
+  };
+  const workers = Number(value("--workers", "GAR_RETENTION_WORKERS", "12"));
+  const summaryMaxTagDetails = Number(value("--summary-max-tag-details", "GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS", "1000"));
+  requireValue(Number.isInteger(workers) && workers >= 1 && workers <= 24, "invalid worker count");
+  requireValue(Number.isInteger(summaryMaxTagDetails) && summaryMaxTagDetails >= 100 && summaryMaxTagDetails <= 10000, "invalid summary tag detail limit");
+  return { workers, summaryMaxTagDetails };
 }
 
 function parseTime(value: unknown): Date | null {
@@ -282,15 +291,15 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return result;
 }
 
-async function scan(config: Config): Promise<Record<string, unknown>> {
+async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<string, unknown>> {
   const accessToken = await token();
   const repositories: Record<string, unknown> = {};
-  const allRepoReports = await mapLimit(config.repositories, config.workers, async (repo) => {
+  const allRepoReports = await mapLimit(config.repositories, runtime.workers, async (repo) => {
     const key = `${repo.location}/${repo.name}`;
     const client = new GAR(config, accessToken, repo);
     const packages = await client.discoverPackages();
     const packageReports: Record<string, unknown> = {};
-    const reports = await mapLimit(packages, config.workers, async (packageName) => [
+    const reports = await mapLimit(packages, runtime.workers, async (packageName) => [
       packageName,
       planPackage(config, key, packageName, await client.versions(packageName), await client.tags(packageName)),
     ] as const);
@@ -303,7 +312,7 @@ async function scan(config: Config): Promise<Record<string, unknown>> {
     for (const field of ["versions", "tags", "matched_groups", "candidate_groups", "candidate_tags", "kept_groups"]) sum[field] = Number(sum[field] ?? 0) + Number(row[field] ?? 0);
     return sum;
   }, {} as Record<string, number>);
-  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: config.summary_max_tag_details, totals: { repositories: config.repositories.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate"] };
+  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails, totals: { repositories: config.repositories.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate"] };
 }
 
 function markdown(report: Record<string, unknown>): string {
@@ -336,12 +345,12 @@ async function main() {
   const args = [...Deno.args];
   const configIndex = args.indexOf("--config");
   const renderIndex = args.indexOf("--render-summary");
-  const configPath = configIndex >= 0 ? args[configIndex + 1] : new URL("../../packages/gar-retention.json", import.meta.url).pathname;
+  const configPath = configIndex >= 0 ? args[configIndex + 1] : new URL("../../packages/gar-retention.yaml", import.meta.url).pathname;
   const renderPath = renderIndex >= 0 ? args[renderIndex + 1] : undefined;
   if (renderPath) { console.log(markdown(JSON.parse(await Deno.readTextFile(renderPath)))); return; }
-  const config = validateConfig(JSON.parse(await Deno.readTextFile(configPath)));
+  const config = validateConfig(parseYaml(await Deno.readTextFile(configPath)));
   if (args.includes("--check-config")) { console.log("Full GAR dry-run configuration is valid (no tag deletion)."); return; }
-  const report = await scan(config);
+  const report = await scan(config, runtimeOptions(args));
   console.log(JSON.stringify(report, null, 2));
 }
 

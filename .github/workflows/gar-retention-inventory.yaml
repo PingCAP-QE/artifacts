@@ -8,7 +8,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/gar-retention-inventory.yaml'
-      - 'packages/gar-retention.json'
+      - 'packages/gar-retention.yaml'
       - 'packages/gar-retention.md'
       - '.github/scripts/gar_retention_inventory.ts'
       - '.github/scripts/test_gar_retention_inventory.ts'
@@ -31,7 +31,7 @@ jobs:
         run: |
           deno check .github/scripts/gar_retention_inventory.ts
           deno test --allow-read .github/scripts/test_gar_retention_inventory.ts
-          deno run --allow-read .github/scripts/gar_retention_inventory.ts --check-config
+          deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts --check-config
       - name: Explain missing live inventory authentication
         if: >-
           github.event_name != 'pull_request' &&
@@ -76,11 +76,13 @@ jobs:
         shell: bash
         env:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          GAR_RETENTION_WORKERS: 12
+          GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS: 1000
         run: |
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
           deno run --allow-net --allow-env --allow-read .github/scripts/gar_retention_inventory.ts \
             --summary > "$RUNNER_TEMP/gar-retention-dry-run.json"
-          deno run --allow-read .github/scripts/gar_retention_inventory.ts \
+          deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts \
             --render-summary "$RUNNER_TEMP/gar-retention-dry-run.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload full dry-run report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

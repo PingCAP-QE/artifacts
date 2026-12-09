@@ -7,7 +7,7 @@ repository cleanup policy, or deletes a version.
 
 ## Configuration
 
-[`gar-retention.json`](./gar-retention.json) contains the repository allowlist
+[`gar-retention.yaml`](./gar-retention.yaml) contains the repository allowlist
 and ordered rules. A rule can configure:
 
 - `include_tag_patterns` and `exclude_tag_patterns` for tag matching;
@@ -37,6 +37,12 @@ Action Summary:
 The complete JSON report is also uploaded as the short-lived
 `gar-retention-dry-run-<run_id>` artifact, so a large full scan does not depend
 on the Summary page's rendering limit.
+
+Execution settings are deliberately outside the policy file. The workflow sets
+`GAR_RETENTION_WORKERS` for request concurrency and
+`GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS` for the amount of tag detail rendered
+in the Summary. They can also be supplied as `--workers` and
+`--summary-max-tag-details` when running locally.
 
 ## Run locally
 

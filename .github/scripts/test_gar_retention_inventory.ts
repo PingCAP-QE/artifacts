@@ -24,8 +24,6 @@ const config = {
   project: "example-builds",
   repositories: [repo],
   policies: [policy],
-  workers: 2,
-  summary_max_tag_details: 1000,
 };
 
 Deno.test("validates the full dry-run configuration", () => {
