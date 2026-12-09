@@ -205,8 +205,14 @@ function candidateGroups(config: Config, repository: string, packageName: string
       const build = parseBuild(buildTag)!;
       const policy = policyFor(config, repository, packageName, buildTag);
       if (!policy) continue;
-      if (!exactAliasPair(buildTag, aliases)) { skip("extra_or_unpaired_alias"); continue; }
       const compiled = compiledPolicy(policy);
+      const describeAlias = aliases.find((tag) => {
+        const describe = parseDescribe(tag);
+        return !!describe && describe.sha.startsWith(build.sha) && describe.profile === build.profile && describe.platform === build.platform;
+      });
+      const extraAliases = aliases.filter((tag) => tag !== buildTag && tag !== describeAlias);
+      if (extraAliases.some((tag) => matchesAny(tag, compiled.keep))) { skip("protected_tag"); continue; }
+      if (!exactAliasPair(buildTag, aliases)) { skip("extra_or_unpaired_alias"); continue; }
       // An exact pair contains the build alias and its describe alias. Any
       // formal/protected alias would make the pair non-exact and is rejected
       // above, so keep patterns are applied through that conservative guard.
