@@ -40,13 +40,3 @@ profiles:
         value:
           # renovate: datasource=docker depName=golang
           GOLANG_VERSION: 1.26.11
-  - name: go-1.25
-    patches:
-      - op: replace
-        path: /build/tagPolicy/customTemplate/template
-        value: "{{ .GIT }}-non-root-go1.25"
-      - op: add
-        path: /build/artifacts/0/docker/buildArgs
-        value:
-          # renovate: datasource=docker depName=golang
-          GOLANG_VERSION: 1.25.14
