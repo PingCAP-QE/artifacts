@@ -8,11 +8,11 @@ repository cleanup policy, or deletes a version.
 ## Configuration
 
 [`gar-retention.yaml`](./gar-retention.yaml) contains the shared `project` and
-`location`, a `repositories` allowlist of repository names, and ordered rules.
-All listed repositories are scanned in that project and location.
-Each rule's `repositories` list selects repository names by exact match (for
-example, `hub`), without a location prefix or regular expressions. Only
-repositories in the top-level allowlist are scanned. A rule can configure:
+`location` and ordered rules. The scan scope is the deduplicated union of all
+rules' `repositories` lists in that project and location; no separate top-level
+repository list is needed. Each rule selects repository names by exact match
+(for example, `hub`), without a location prefix or regular expressions. The
+current rules scan `hub`, `hub-enterprise` and `tidbx`. A rule can configure:
 
 - `include_tag_patterns` to select tags for age-based cleanup;
 - `older_than_days`, based on the GAR version `createTime`;
@@ -24,6 +24,10 @@ from every rule covering that repository and package. A keep match protects the
 entire digest and all its aliases, even if the kept tag does not match an include
 rule. This protects exact deployment tags on the current branch build. Protection
 does not extend to other digests, packages or repositories.
+
+Overlapping rules share keep protection; include thresholds are not combined.
+If multiple includes match, YAML rule order determines the chosen threshold.
+The current three rules have disjoint repository or package scopes.
 
 Tags outside the include patterns remain untouched. On an unprotected digest,
 each tag is selected independently by include pattern and age; deletion of one
@@ -132,9 +136,9 @@ source review, not confirmation of the deployed repository settings.
 |---|---|---|
 | `hub`, `hub-enterprise` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate historical tags older than 360 days |
 | `tidbx` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate nextgen and TiProxy historical tags older than 360 days |
-| `internal`, `serverless` | Keep tagged versions; delete untagged versions older than 1 day | Inventory only |
-| `dev` | Keep tagged versions younger than 30 days; delete tagged versions older than 30 days and untagged versions older than 1 day | Inventory only |
-| `hotfix` | Delete versions with `release-` tags older than 30 days; delete untagged versions older than 1 day | Inventory only |
+| `internal`, `serverless` | Keep tagged versions; delete untagged versions older than 1 day | Not scanned; no configured rule |
+| `dev` | Keep tagged versions younger than 30 days; delete tagged versions older than 30 days and untagged versions older than 1 day | Not scanned; no configured rule |
+| `hotfix` | Delete versions with `release-` tags older than 30 days; delete untagged versions older than 1 day | Not scanned; no configured rule |
 
 For `hub`, `hub-enterprise` and `tidbx`, tag-only cleanup and Terraform's native cleanup
 complement each other: removing a tag leaves the version and all other tags in

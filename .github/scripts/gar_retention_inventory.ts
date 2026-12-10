@@ -15,7 +15,6 @@ type Config = {
   mode: "dry_run";
   project: string;
   location: string;
-  repositories: string[];
   policies: Policy[];
 };
 type RuntimeOptions = { workers: number; summaryMaxTagDetails: number };
@@ -46,9 +45,6 @@ function validateConfig(raw: unknown): Config {
   requireValue(c.mode === "dry_run", "only dry_run mode is supported");
   requireValue(typeof c.project === "string" && IDENTIFIER.test(c.project), "invalid GAR project");
   requireValue(typeof c.location === "string" && IDENTIFIER.test(c.location), "invalid GAR location");
-  requireValue(Array.isArray(c.repositories) && c.repositories.length > 0 && c.repositories.length <= 30, "invalid repository allowlist");
-  requireValue(c.repositories.every((repo) => typeof repo === "string" && REPOSITORY.test(repo)), "invalid repository name");
-  requireValue(new Set(c.repositories).size === c.repositories.length, "duplicate repository coordinates");
   requireValue(Array.isArray(c.policies) && c.policies.length > 0 && c.policies.length <= 30, "invalid policies");
   for (const policy of c.policies!) {
     requireValue(typeof policy.name === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(policy.name), "invalid policy name");
@@ -60,7 +56,12 @@ function validateConfig(raw: unknown): Config {
     regexes(policy.keep_tag_patterns, "keep tag");
     requireValue(policy.older_than_days >= 30 && policy.older_than_days <= 3660, "invalid age");
   }
+  requireValue(scanRepositories(c as Config).length <= 30, "too many scan repositories");
   return c as Config;
+}
+
+function scanRepositories(config: Config): string[] {
+  return [...new Set(config.policies.flatMap((policy) => policy.repositories))];
 }
 
 function runtimeOptions(args: string[]): RuntimeOptions {
@@ -226,8 +227,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 
 async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<string, unknown>> {
   const accessToken = await token();
+  const repositoryNames = scanRepositories(config);
   const repositories: Record<string, unknown> = {};
-  const allRepoReports = await mapLimit(config.repositories, runtime.workers, async (repo) => {
+  const allRepoReports = await mapLimit(repositoryNames, runtime.workers, async (repo) => {
     const key = `${config.location}/${repo}`;
     const client = new GAR(config, accessToken, repo);
     const packages = await client.discoverPackages();
@@ -245,7 +247,7 @@ async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<str
     for (const field of ["versions", "tags", "matched_tags", "candidate_tags", "kept_tags", "versions_losing_all_tags", "candidate_versions_retaining_tags"]) sum[field] = Number(sum[field] ?? 0) + Number(row[field] ?? 0);
     return sum;
   }, {} as Record<string, number>);
-  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails, totals: { repositories: config.repositories.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate", "age_based_on_version_create_time", "non_atomic_inventory"] };
+  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails, totals: { repositories: repositoryNames.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate", "age_based_on_version_create_time", "non_atomic_inventory"] };
 }
 
 function markdown(report: Record<string, unknown>): string {
@@ -289,4 +291,4 @@ async function main() {
 
 if (import.meta.main) main().catch((error) => { console.error(error instanceof Error ? error.message : "GAR dry-run failed"); Deno.exit(2); });
 
-export { markdown, planPackage, validateConfig };
+export { markdown, planPackage, scanRepositories, validateConfig };

@@ -3,15 +3,6 @@ mode: dry_run
 project: pingcap-testing-account
 location: us
 
-repositories:
-  - dev
-  - hotfix
-  - hub
-  - hub-enterprise
-  - internal
-  - serverless
-  - tidbx
-
 policies:
   - name: classic-kernel-builds
     repositories:

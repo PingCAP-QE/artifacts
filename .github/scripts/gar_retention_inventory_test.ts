@@ -3,6 +3,7 @@ import { parse as parseYaml } from "npm:yaml@2.9.1";
 import {
   markdown,
   planPackage,
+  scanRepositories,
   validateConfig,
 } from "./gar_retention_inventory.ts";
 
@@ -24,7 +25,6 @@ const config = {
   mode: "dry_run" as const,
   project: "example-builds",
   location: "us",
-  repositories: ["hub"],
   policies: [policy],
 };
 const oldVersions = new Map([[digest(1), { createTime: daysAgo(90) }]]);
@@ -84,24 +84,15 @@ Deno.test("configuration", async (t) => {
       error: "invalid GAR location",
     },
     {
-      name: "empty repositories",
-      input: { ...config, repositories: [] },
-      error: "invalid repository allowlist",
-    },
-    {
-      name: "duplicate repositories",
-      input: { ...config, repositories: ["hub", "hub"] },
-      error: "duplicate repository coordinates",
-    },
-    {
       name: "repository object instead of name",
-      input: { ...config, repositories: [{ location: "us", name: "hub" }] },
-      error: "invalid repository name",
-    },
-    {
-      name: "prefixed repository",
-      input: { ...config, repositories: ["us/hub"] },
-      error: "invalid repository name",
+      input: {
+        ...config,
+        policies: [{
+          ...policy,
+          repositories: [{ location: "us", name: "hub" }],
+        }],
+      },
+      error: "invalid policy repository name",
     },
     {
       name: "empty policies",
@@ -135,6 +126,33 @@ Deno.test("configuration", async (t) => {
         policies: [{ ...policy, repositories: ["hub", "hub"] }],
       },
       error: "duplicate policy repositories",
+    },
+    {
+      name: "maximum unique repositories across policies",
+      input: {
+        ...config,
+        policies: [
+          {
+            ...policy,
+            repositories: Array.from({ length: 30 }, (_, i) => `repo-${i}`),
+          },
+          { ...policy, name: "overlap", repositories: ["repo-0"] },
+        ],
+      },
+    },
+    {
+      name: "too many unique repositories across policies",
+      input: {
+        ...config,
+        policies: [
+          {
+            ...policy,
+            repositories: Array.from({ length: 30 }, (_, i) => `repo-${i}`),
+          },
+          { ...policy, name: "extra", repositories: ["extra"] },
+        ],
+      },
+      error: "too many scan repositories",
     },
     {
       name: "invalid package regex",
@@ -183,6 +201,55 @@ Deno.test("configuration", async (t) => {
         validateConfig(input);
       }
     });
+  }
+});
+
+Deno.test("scan repositories are derived from policies", async (t) => {
+  const cases = [
+    {
+      name: "single policy without a top-level list",
+      input: config,
+      expected: ["hub"],
+    },
+    {
+      name: "overlapping policies scan each repository once",
+      input: {
+        ...config,
+        policies: [
+          { ...policy, repositories: ["hub", "tidbx"] },
+          {
+            ...policy,
+            name: "second",
+            repositories: ["tidbx", "hub-enterprise"],
+          },
+        ],
+      },
+      expected: ["hub", "tidbx", "hub-enterprise"],
+    },
+    {
+      name: "keep-only policy contributes its repositories",
+      input: {
+        ...config,
+        policies: [policy, {
+          ...policy,
+          name: "keep",
+          repositories: ["tidbx"],
+          include_tag_patterns: [],
+        }],
+      },
+      expected: ["hub", "tidbx"],
+    },
+    {
+      name: "real policies exclude repositories without rules",
+      input: realConfig,
+      expected: ["hub", "hub-enterprise", "tidbx"],
+    },
+  ];
+  for (const { name, input, expected } of cases) {
+    await t.step(
+      name,
+      () => assertEquals(scanRepositories(validateConfig(input)), expected),
+    );
   }
 });
 
@@ -494,7 +561,7 @@ Deno.test("real policy repository scope", async (t) => {
   for (
     const repository of ["dev", "hotfix", "internal", "serverless"]
   ) {
-    await t.step(`real policy scope: ${repository} is inventory only`, () => {
+    await t.step(`real policy scope: ${repository} has no rule`, () => {
       const report = planPackage(
         realConfig,
         repository,
