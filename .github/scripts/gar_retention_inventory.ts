@@ -252,27 +252,74 @@ async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<str
 
 function markdown(report: Record<string, unknown>): string {
   const totals = report.totals as Record<string, unknown>;
-  const lines = ["### GAR tag cleanup dry-run", "", "No GAR tag DELETE requests were sent.", "", "#### Total summary", "", "| Metric | Count |", "|---|---:|"];
-  for (const [key, value] of Object.entries(totals)) lines.push(`| ${key} | ${String(value)} |`);
-  lines.push("", "#### Package summary", "", "| Package | Versions | Tags | Matched tags | Candidate tags | Kept tags | Versions losing all tags | Candidate versions retaining tags | Skip reasons |", "|---|---:|---:|---:|---:|---:|---:|---:|---|");
-  for (const [repository, value] of Object.entries(report.repositories as Record<string, { packages: Record<string, Record<string, unknown>> }>)) for (const [pkg, row] of Object.entries(value.packages)) lines.push(`| ${repository}/${pkg} | ${row.versions} | ${row.tags} | ${row.matched_tags} | ${row.candidate_tags} | ${row.kept_tags} | ${row.versions_losing_all_tags} | ${row.candidate_versions_retaining_tags} | \`${JSON.stringify(row.skipped)}\` |`);
-  lines.push("", "#### Tags that would be deleted", "");
+  const repositories = report.repositories as Record<string, { packages: Record<string, Record<string, unknown>> }>;
+  const number = (value: unknown) => Number(value ?? 0);
+  const packageRows = Object.entries(repositories).flatMap(([repository, value]) => Object.entries(value.packages).map(([pkg, row]) => ({ repository, pkg, row })));
+  const candidateRows = packageRows.filter(({ row }) => number(row.candidate_tags) > 0).sort((a, b) => number(b.row.candidate_tags) - number(a.row.candidate_tags) || `${a.repository}/${a.pkg}`.localeCompare(`${b.repository}/${b.pkg}`));
+  const emptyRows = packageRows.filter(({ row }) => number(row.candidate_tags) === 0).sort((a, b) => `${a.repository}/${a.pkg}`.localeCompare(`${b.repository}/${b.pkg}`));
+  const scannedTags = number(totals.tags);
+  const matchedTags = number(totals.matched_tags);
+  const unmatchedTags = Math.max(0, scannedTags - matchedTags);
+  const candidateTags = number(totals.candidate_tags);
+  const keptTags = number(totals.kept_tags);
+  const losingAllTags = number(totals.versions_losing_all_tags);
+  const retainingTags = number(totals.candidate_versions_retaining_tags);
+  const lines = [
+    "### GAR tag cleanup dry-run",
+    "",
+    `**Decision:** ${candidateTags} tags are candidates for removal; no tags were deleted.`,
+    `**Delete requests sent:** ${number(totals.delete_requests_sent)} (must remain 0 in dry-run mode).`,
+    `**Scope:** ${number(totals.repositories)} repositories, ${number(totals.packages)} packages, ${number(totals.versions)} versions and ${scannedTags} tags.`,
+    `**Version impact:** ${losingAllTags} versions would lose their last tag; ${retainingTags} candidate versions would keep at least one other tag.`,
+    "",
+    "#### How to read this report",
+    "",
+    "A **candidate tag** is an individual tag that matches an include rule, belongs to a version older than the configured age, and is not protected by a keep tag on the same digest. A candidate is only a dry-run result; the workflow sends no DELETE request.",
+    "",
+    "Counts are tag counts unless they explicitly say **versions**. Multiple tags can point to the same version. Removing a tag does not remove the version; a version with another remaining tag stays tagged.",
+    "",
+    "#### Decision summary",
+    "",
+    "| Stage | Tags | Meaning |",
+    "|---|---:|---|",
+    `| Scanned | ${scannedTags} | All tags returned by GAR |`,
+    `| Outside configured rules | ${unmatchedTags} | No include rule matched; untouched |`,
+    `| Matched by include rules | ${matchedTags} | Eligible for age/protection evaluation |`,
+    `| Would remove | ${candidateTags} | Old, unprotected tags; dry-run only |`,
+    `| Kept | ${keptTags} | Too new or protected directly/by another alias |`,
+    "",
+    "#### Package summary",
+    "",
+    `The table lists the ${candidateRows.length} packages with candidates. ${emptyRows.length} packages have zero candidate tags and are collapsed below.`,
+    "",
+    "| Package | Scanned versions | Scanned tags | Rule-matched tags | Would remove tags | Versions losing last tag | Candidate versions keeping another tag |",
+    "|---|---:|---:|---:|---:|---:|---:|",
+  ];
+  for (const { repository, pkg, row } of candidateRows) lines.push(`| ${repository}/${pkg} | ${number(row.versions)} | ${number(row.tags)} | ${number(row.matched_tags)} | ${number(row.candidate_tags)} | ${number(row.versions_losing_all_tags)} | ${number(row.candidate_versions_retaining_tags)} |`);
+  if (emptyRows.length) {
+    lines.push("", `<details><summary>${emptyRows.length} packages with zero candidate tags</summary>`, "");
+    for (const { repository, pkg } of emptyRows) lines.push(`- ${repository}/${pkg}`);
+    lines.push("", "</details>");
+  }
+  lines.push("", "#### Candidate tag details", "", "Each row below is one tag. The list is limited to the configured Summary detail limit; the complete list is in the uploaded JSON artifact.", "");
   const maxDetails = Number(report.summary_max_tag_details ?? 1000);
   let shownDetails = 0;
   let omittedDetails = 0;
-  for (const [repository, value] of Object.entries(report.repositories as Record<string, { packages: Record<string, Record<string, unknown>> }>)) for (const [pkg, row] of Object.entries(value.packages)) {
+  for (const { repository, pkg, row } of candidateRows) {
     const tags = row.delete_tags as Record<string, unknown>[];
     if (!tags.length) continue;
     const remaining = Math.max(0, maxDetails - shownDetails);
     const visible = tags.slice(0, remaining);
     omittedDetails += tags.length - visible.length;
     shownDetails += visible.length;
+    if (!visible.length) continue;
     lines.push(`<details><summary>${repository}/${pkg}: ${tags.length} tags</summary>`, "", "| Tag | Version | Rule | Created |", "|---|---|---|---|");
     for (const item of visible) lines.push(`| \`${item.tag}\` | \`${item.version}\` | ${item.rule} | ${item.created_at} |`);
     if (visible.length < tags.length) lines.push("", `Summary detail limit reached; ${tags.length - visible.length} more tags are in the uploaded JSON artifact.`);
     lines.push("", "</details>", "");
   }
-  lines.splice(3, 0, `Summary shows ${shownDetails} tag details; ${omittedDetails} additional details are preserved in the uploaded JSON artifact.`);
+  const decisionIndex = lines.indexOf("#### Decision summary");
+  lines.splice(decisionIndex, 0, `**Detail coverage:** ${shownDetails} tag details are shown here; ${omittedDetails} additional details are preserved in the uploaded JSON artifact.`, "");
   return `${lines.join("\n")}\n`;
 }
 
