@@ -11,7 +11,7 @@ on:
       - 'packages/gar-retention.yaml'
       - 'packages/gar-retention.md'
       - '.github/scripts/gar_retention_inventory.ts'
-      - '.github/scripts/test_gar_retention_inventory.ts'
+      - '.github/scripts/gar_retention_inventory_test.ts'
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       - name: Verify configuration and synthetic fixtures
         run: |
           deno check .github/scripts/gar_retention_inventory.ts
-          deno test --allow-read .github/scripts/test_gar_retention_inventory.ts
+          deno test --allow-read --allow-env=LOG_TOKENS,LOG_STREAM .github/scripts/
           deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts --check-config
       - name: Explain missing live inventory authentication
         if: >-

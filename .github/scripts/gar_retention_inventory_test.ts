@@ -1,0 +1,1955 @@
+import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import { parse as parseYaml } from "npm:yaml@2.9.1";
+import {
+  markdown,
+  planPackage,
+  validateConfig,
+} from "./gar_retention_inventory.ts";
+
+const digest = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`;
+const now = Date.parse("2026-12-10T00:00:00Z");
+const day = 86_400_000;
+const daysAgo = (days: number) => new Date(now - days * day).toISOString();
+const pkg = "pingcap/tidb/images/br";
+const policy = {
+  name: "history",
+  repositories: ["hub"],
+  package_patterns: ["^pingcap/tidb/images/br$"],
+  include_tag_patterns: ["^.*$"],
+  keep_tag_patterns: ["^master$", "^v[0-9]+\\.[0-9]+\\.[0-9]+$"],
+  older_than_days: 30,
+};
+const config = {
+  schema_version: 4,
+  mode: "dry_run" as const,
+  project: "example-builds",
+  location: "us",
+  repositories: ["hub"],
+  policies: [policy],
+};
+const oldVersions = new Map([[digest(1), { createTime: daysAgo(90) }]]);
+const realVersions = new Map([[digest(1), { createTime: daysAgo(361) }]]);
+const realConfig = validateConfig(
+  parseYaml(
+    await Deno.readTextFile(
+      new URL("../../packages/gar-retention.yaml", import.meta.url),
+    ),
+  ),
+);
+
+Deno.test("configuration", async (t) => {
+  // Table rows run as named native test steps within each behavior group.
+  const configCases: { name: string; input: unknown; error?: string }[] = [
+    { name: "minimal include/keep configuration", input: config },
+    { name: "repository YAML", input: realConfig },
+    {
+      name: "keep-only policy",
+      input: { ...config, policies: [{ ...policy, include_tag_patterns: [] }] },
+    },
+    {
+      name: "no keep patterns",
+      input: { ...config, policies: [{ ...policy, keep_tag_patterns: [] }] },
+    },
+    {
+      name: "minimum age",
+      input: { ...config, policies: [{ ...policy, older_than_days: 30 }] },
+    },
+    {
+      name: "maximum age",
+      input: { ...config, policies: [{ ...policy, older_than_days: 3660 }] },
+    },
+    {
+      name: "unsupported schema",
+      input: { ...config, schema_version: 3 },
+      error: "unsupported schema",
+    },
+    {
+      name: "execution mode",
+      input: { ...config, mode: "execute" },
+      error: "only dry_run mode is supported",
+    },
+    {
+      name: "invalid project",
+      input: { ...config, project: "project/path" },
+      error: "invalid GAR project",
+    },
+    {
+      name: "missing location",
+      input: { ...config, location: undefined },
+      error: "invalid GAR location",
+    },
+    {
+      name: "location with repository prefix",
+      input: { ...config, location: "us/hub" },
+      error: "invalid GAR location",
+    },
+    {
+      name: "empty repositories",
+      input: { ...config, repositories: [] },
+      error: "invalid repository allowlist",
+    },
+    {
+      name: "duplicate repositories",
+      input: { ...config, repositories: ["hub", "hub"] },
+      error: "duplicate repository coordinates",
+    },
+    {
+      name: "repository object instead of name",
+      input: { ...config, repositories: [{ location: "us", name: "hub" }] },
+      error: "invalid repository name",
+    },
+    {
+      name: "prefixed repository",
+      input: { ...config, repositories: ["us/hub"] },
+      error: "invalid repository name",
+    },
+    {
+      name: "empty policies",
+      input: { ...config, policies: [] },
+      error: "invalid policies",
+    },
+    {
+      name: "missing policy repositories",
+      input: { ...config, policies: [{ ...policy, repositories: undefined }] },
+      error: "invalid policy repositories",
+    },
+    {
+      name: "empty policy repositories",
+      input: { ...config, policies: [{ ...policy, repositories: [] }] },
+      error: "invalid policy repositories",
+    },
+    {
+      name: "prefixed policy repository",
+      input: { ...config, policies: [{ ...policy, repositories: ["us/hub"] }] },
+      error: "invalid policy repository name",
+    },
+    {
+      name: "regex policy repository",
+      input: { ...config, policies: [{ ...policy, repositories: ["^hub$"] }] },
+      error: "invalid policy repository name",
+    },
+    {
+      name: "duplicate policy repositories",
+      input: {
+        ...config,
+        policies: [{ ...policy, repositories: ["hub", "hub"] }],
+      },
+      error: "duplicate policy repositories",
+    },
+    {
+      name: "invalid package regex",
+      input: { ...config, policies: [{ ...policy, package_patterns: ["["] }] },
+      error: "invalid package pattern",
+    },
+    {
+      name: "invalid include regex",
+      input: {
+        ...config,
+        policies: [{ ...policy, include_tag_patterns: ["["] }],
+      },
+      error: "invalid include tag pattern",
+    },
+    {
+      name: "invalid keep regex",
+      input: { ...config, policies: [{ ...policy, keep_tag_patterns: ["["] }] },
+      error: "invalid keep tag pattern",
+    },
+    {
+      name: "missing include patterns",
+      input: {
+        ...config,
+        policies: [{ ...policy, include_tag_patterns: undefined }],
+      },
+      error: "include tag must be an array",
+    },
+    {
+      name: "age below minimum",
+      input: { ...config, policies: [{ ...policy, older_than_days: 29 }] },
+      error: "invalid age",
+    },
+    {
+      name: "age above maximum",
+      input: { ...config, policies: [{ ...policy, older_than_days: 3661 }] },
+      error: "invalid age",
+    },
+  ];
+
+  for (const { name, input, error } of configCases) {
+    await t.step(`configuration: ${name}`, () => {
+      if (error) {
+        const cause = assertThrows(() => validateConfig(input), Error);
+        assertEquals(cause.message, error, "validation error");
+      } else {
+        validateConfig(input);
+      }
+    });
+  }
+});
+
+Deno.test("repository and package scope", async (t) => {
+  const scopeCases = [
+    { repository: "hub", packageName: pkg, candidates: 1 },
+    { repository: "gcr.io", packageName: pkg, candidates: 1 },
+    { repository: "hub-enterprise", packageName: pkg, candidates: 0 },
+    { repository: "gcrxio", packageName: pkg, candidates: 0 },
+    { repository: "gcr.io-extra", packageName: pkg, candidates: 0 },
+    { repository: "us/hub", packageName: pkg, candidates: 0 },
+    { repository: "hub", packageName: "other/package", candidates: 0 },
+    { repository: "hub", packageName: `${pkg}-extra`, candidates: 0 },
+  ];
+
+  for (const { repository, packageName, candidates } of scopeCases) {
+    await t.step(`scope: ${repository}/${packageName}`, () => {
+      const scoped = {
+        ...config,
+        policies: [{ ...policy, repositories: ["hub", "gcr.io"] }],
+      };
+      const report = planPackage(
+        scoped,
+        repository,
+        packageName,
+        oldVersions,
+        new Map([["feature-fts-abcdef1", digest(1)]]),
+        now,
+      );
+      assertEquals(report.candidate_tags, candidates, "candidate tags");
+      assertEquals(
+        report.skipped.no_matching_policy ?? 0,
+        1 - candidates,
+        "unmatched tags",
+      );
+    });
+  }
+});
+
+Deno.test("real policy tag classification", async (t) => {
+  // "protected" must remain protected even if an include rule becomes broader.
+  // "unmatched" survives only because the configured includes do not select it.
+  const tagCases: {
+    name: string;
+    tag: string;
+    expected: "delete" | "protected" | "unmatched";
+  }[] = [
+    { name: "main build", tag: "main-abcdef1", expected: "delete" },
+    { name: "master build", tag: "master-abcdef1", expected: "delete" },
+    {
+      name: "release branch build",
+      tag: "release-8.5-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "beta release branch build",
+      tag: "release-9.0-beta.2-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "feature branch build",
+      tag: "feature-fts-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "dedicated branch build",
+      tag: "dedicated-tenant-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "arbitrary branch build",
+      tag: "custom-branch-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "enterprise build",
+      tag: "master-abcdef1-enterprise_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "failpoint build",
+      tag: "release-8.5-abcdef1-failpoint_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "darwin amd64 build",
+      tag: "master-abcdef1_darwin_amd64",
+      expected: "delete",
+    },
+    {
+      name: "darwin arm64 build",
+      tag: "main-abcdef1_darwin_arm64",
+      expected: "delete",
+    },
+    { name: "six-digit build SHA", tag: "master-abcdef", expected: "delete" },
+    {
+      name: "ten-digit build SHA",
+      tag: "master-abcdef1234",
+      expected: "delete",
+    },
+    {
+      name: "five-digit build SHA",
+      tag: "master-abcde",
+      expected: "unmatched",
+    },
+    {
+      name: "eleven-digit build SHA",
+      tag: "master-abcdef12345",
+      expected: "unmatched",
+    },
+    { name: "non-hex build SHA", tag: "master-abcdeg1", expected: "unmatched" },
+    {
+      name: "uppercase build SHA",
+      tag: "master-ABCDEF1",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported nextgen profile",
+      tag: "master-abcdef1-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported next-gen profile",
+      tag: "master-abcdef1-next-gen",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported rust profile",
+      tag: "master-abcdef1-rust_linux_amd64",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported OS",
+      tag: "master-abcdef1_windows_amd64",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported architecture",
+      tag: "master-abcdef1_linux_riscv64",
+      expected: "unmatched",
+    },
+    {
+      name: "trailing junk",
+      tag: "master-abcdef1_linux_amd64-extra",
+      expected: "unmatched",
+    },
+    {
+      name: "stable describe build",
+      tag: "v8.5.4-11-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "pre describe build",
+      tag: "v9.0.0-pre-11-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "beta describe build",
+      tag: "v9.0.0-beta.2.pre-11-gabcdef1234_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "rc describe build",
+      tag: "v9.0.0-rc.1.pre-11-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "enterprise describe build",
+      tag: "v8.5.4-11-gabcdef1-enterprise_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "failpoint describe build",
+      tag: "v8.5.4-11-gabcdef1-failpoint_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "zero-distance describe build",
+      tag: "v8.5.4-0-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "six-digit describe SHA",
+      tag: "v8.5.4-11-gabcdef",
+      expected: "delete",
+    },
+    {
+      name: "full describe SHA",
+      tag: `v8.5.4-11-g${"a".repeat(40)}`,
+      expected: "delete",
+    },
+    {
+      name: "oversized describe SHA",
+      tag: `v8.5.4-11-g${"a".repeat(41)}`,
+      expected: "unmatched",
+    },
+    {
+      name: "non-semver describe prefix",
+      tag: "nightly-11-gabcdef1",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported describe profile",
+      tag: "v8.5.4-11-gabcdef1-next-gen",
+      expected: "unmatched",
+    },
+    { name: "floating main", tag: "main", expected: "protected" },
+    { name: "floating master", tag: "master", expected: "protected" },
+    { name: "floating release", tag: "release-8.5", expected: "protected" },
+    {
+      name: "floating beta release",
+      tag: "release-9.0-beta.2-enterprise_linux_arm64",
+      expected: "protected",
+    },
+    {
+      name: "floating failpoint branch",
+      tag: "master-failpoint_linux_amd64",
+      expected: "protected",
+    },
+    { name: "formal version", tag: "v8.5.4", expected: "protected" },
+    {
+      name: "pre version",
+      tag: "v9.0.0-pre-failpoint_linux_amd64",
+      expected: "protected",
+    },
+    { name: "alpha version", tag: "v9.0.0-alpha.1", expected: "protected" },
+    { name: "beta version", tag: "v9.0.0-beta.2", expected: "protected" },
+    {
+      name: "rc version",
+      tag: "v9.0.0-rc.1-enterprise",
+      expected: "protected",
+    },
+    {
+      name: "formal ref plus SHA",
+      tag: "v8.5.4-abcdef1_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "prerelease ref plus SHA",
+      tag: "v9.0.0-beta.2-abcdef1-enterprise_linux_arm64",
+      expected: "protected",
+    },
+    {
+      name: "dated release ref",
+      tag: "v8.5.4-20261210-abcdef1",
+      expected: "protected",
+    },
+    {
+      name: "build metadata ref",
+      tag: "v8.5.4+build.1",
+      expected: "protected",
+    },
+    { name: "floating feature", tag: "feature-fts", expected: "unmatched" },
+    { name: "custom pin", tag: "custom-pin", expected: "unmatched" },
+  ];
+  const broadIncludeConfig = {
+    ...realConfig,
+    policies: realConfig.policies.map((rule) => ({
+      ...rule,
+      include_tag_patterns: ["^.*$"],
+    })),
+  };
+
+  for (const { name, tag, expected } of tagCases) {
+    await t.step(`real policy tag: ${name} (${tag})`, () => {
+      const tags = new Map([[tag, digest(1)]]);
+      for (const repository of ["hub", "hub-enterprise"]) {
+        const report = planPackage(
+          realConfig,
+          repository,
+          pkg,
+          realVersions,
+          tags,
+          now,
+        );
+        assertEquals(
+          report.delete_tags.map((item) => item.tag),
+          expected === "delete" ? [tag] : [],
+          `${repository} candidates`,
+        );
+        assertEquals(
+          report.versions_losing_all_tags,
+          expected === "delete" ? 1 : 0,
+          `${repository} untagged versions`,
+        );
+      }
+      const broadReport = planPackage(
+        broadIncludeConfig,
+        "hub",
+        pkg,
+        realVersions,
+        tags,
+        now,
+      );
+      assertEquals(
+        broadReport.candidate_tags,
+        expected === "protected" ? 0 : 1,
+        "keep protection with broad include",
+      );
+      assertEquals(
+        broadReport.skipped.protected_tag ?? 0,
+        expected === "protected" ? 1 : 0,
+        "protected tags",
+      );
+    });
+  }
+});
+Deno.test("real policy repository scope", async (t) => {
+  for (
+    const repository of ["dev", "hotfix", "internal", "serverless"]
+  ) {
+    await t.step(`real policy scope: ${repository} is inventory only`, () => {
+      const report = planPackage(
+        realConfig,
+        repository,
+        pkg,
+        realVersions,
+        new Map([["master-abcdef1", digest(1)]]),
+        now,
+      );
+      assertEquals(report.candidate_tags, 0, "candidate tags");
+      assertEquals(report.skipped.no_matching_policy, 1, "unmatched tags");
+    });
+  }
+});
+
+Deno.test("version age", async (t) => {
+  const ageCases = [
+    { name: "old build", ageMs: 90 * day, candidate: true },
+    {
+      name: "one millisecond over threshold",
+      ageMs: 30 * day + 1,
+      candidate: true,
+    },
+    { name: "exact threshold", ageMs: 30 * day, candidate: true },
+    {
+      name: "one millisecond under threshold",
+      ageMs: 30 * day - 1,
+      candidate: false,
+    },
+    { name: "recent build", ageMs: day, candidate: false },
+    { name: "just created", ageMs: 0, candidate: false },
+    { name: "future timestamp", ageMs: -day, candidate: false },
+  ];
+
+  for (const { name, ageMs, candidate } of ageCases) {
+    await t.step(`age: ${name}`, () => {
+      const createdAt = new Date(now - ageMs).toISOString();
+      const report = planPackage(
+        config,
+        "hub",
+        pkg,
+        new Map([[digest(1), { createTime: createdAt }]]),
+        new Map([["build", digest(1)]]),
+        now,
+      );
+      assertEquals(report.candidate_tags, candidate ? 1 : 0, "candidate tags");
+      assertEquals(report.kept_tags, candidate ? 0 : 1, "kept tags");
+      assertEquals(
+        report.skipped.too_new ?? 0,
+        candidate ? 0 : 1,
+        "too-new tags",
+      );
+      assertEquals(
+        report.delete_tags,
+        candidate
+          ? [{
+            package: pkg,
+            tag: "build",
+            version: digest(1),
+            rule: "history",
+            created_at: createdAt,
+            action: "would_delete_tag",
+          }]
+          : [],
+        "delete action",
+      );
+    });
+  }
+});
+
+Deno.test("version metadata", async (t) => {
+  const metadataCases: {
+    name: string;
+    target: string;
+    version?: { createTime?: string; metadata?: { buildTime?: string } };
+    reason: string;
+  }[] = [
+    {
+      name: "missing version",
+      target: digest(1),
+      reason: "incomplete_snapshot",
+    },
+    {
+      name: "invalid digest",
+      target: "invalid-digest",
+      version: { createTime: daysAgo(90) },
+      reason: "incomplete_snapshot",
+    },
+    {
+      name: "short digest",
+      target: "sha256:abc",
+      version: { createTime: daysAgo(90) },
+      reason: "incomplete_snapshot",
+    },
+    {
+      name: "missing createTime",
+      target: digest(1),
+      version: {},
+      reason: "missing_create_time",
+    },
+    {
+      name: "empty createTime",
+      target: digest(1),
+      version: { createTime: "" },
+      reason: "missing_create_time",
+    },
+    {
+      name: "invalid createTime",
+      target: digest(1),
+      version: { createTime: "invalid" },
+      reason: "missing_create_time",
+    },
+    {
+      name: "buildTime cannot replace createTime",
+      target: digest(1),
+      version: { metadata: { buildTime: daysAgo(90) } },
+      reason: "missing_create_time",
+    },
+  ];
+
+  for (const { name, target, version, reason } of metadataCases) {
+    await t.step(`metadata: ${name}`, () => {
+      const versions = new Map(version ? [[target, version]] : []);
+      const report = planPackage(
+        config,
+        "hub",
+        pkg,
+        versions,
+        new Map([["build", target]]),
+        now,
+      );
+      assertEquals(report.delete_tags, [], "delete actions");
+      assertEquals(report.skipped, { [reason]: 1 }, "skip reason");
+      assertEquals(report.versions_losing_all_tags, 0, "untagged versions");
+    });
+  }
+});
+
+Deno.test("policy precedence", async (t) => {
+  const deleteRule = {
+    ...policy,
+    name: "delete",
+    include_tag_patterns: ["^master.*$"],
+    keep_tag_patterns: [],
+  };
+  const keepRule = {
+    ...policy,
+    name: "protect",
+    include_tag_patterns: [],
+    keep_tag_patterns: ["^master$"],
+  };
+  const policyCases = [
+    {
+      name: "keep in the matching include rule",
+      rules: [{ ...deleteRule, keep_tag_patterns: ["^master$"] }],
+      candidates: 0,
+      reason: "protected_tag",
+    },
+    {
+      name: "later keep-only rule wins",
+      rules: [deleteRule, keepRule],
+      candidates: 0,
+      reason: "protected_tag",
+    },
+    {
+      name: "earlier keep-only rule wins",
+      rules: [keepRule, deleteRule],
+      candidates: 0,
+      reason: "protected_tag",
+    },
+    {
+      name: "keep from another package does not leak",
+      rules: [deleteRule, {
+        ...keepRule,
+        package_patterns: ["^other/package$"],
+      }],
+      candidates: 1,
+    },
+    {
+      name: "keep from another repository does not leak",
+      rules: [deleteRule, { ...keepRule, repositories: ["other"] }],
+      candidates: 1,
+    },
+    {
+      name: "first matching include sets longer age",
+      rules: [
+        { ...deleteRule, name: "longer", older_than_days: 360 },
+        deleteRule,
+      ],
+      candidates: 0,
+      reason: "too_new",
+    },
+    {
+      name: "later longer age does not override first include",
+      rules: [deleteRule, {
+        ...deleteRule,
+        name: "longer",
+        older_than_days: 360,
+      }],
+      candidates: 1,
+    },
+    {
+      name: "nonmatching include does not set age",
+      rules: [{
+        ...deleteRule,
+        name: "other",
+        include_tag_patterns: ["^other$"],
+        older_than_days: 360,
+      }, deleteRule],
+      candidates: 1,
+    },
+    {
+      name: "keep-only rule does not select deletion",
+      rules: [keepRule],
+      candidates: 0,
+      reason: "no_matching_policy",
+    },
+  ];
+
+  for (const { name, rules, candidates, reason } of policyCases) {
+    await t.step(`policy precedence: ${name}`, () => {
+      const report = planPackage(
+        { ...config, policies: rules },
+        "hub",
+        pkg,
+        oldVersions,
+        new Map([["master", digest(1)]]),
+        now,
+      );
+      assertEquals(report.candidate_tags, candidates, "candidate tags");
+      assertEquals(
+        report.skipped,
+        reason ? { [reason]: 1 } : {},
+        "skip reasons",
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.rule),
+        candidates ? ["delete"] : [],
+        "selected rule",
+      );
+    });
+  }
+});
+
+Deno.test("digest protection and independent unprotected aliases", async (t) => {
+  const aliasCases: {
+    name: string;
+    tags: [string, number][];
+    include?: string[];
+    deleted: string[];
+    losing: number;
+    retaining: number;
+    kept: number;
+    unmatched: number;
+  }[] = [
+    {
+      name: "empty tags",
+      tags: [],
+      deleted: [],
+      losing: 0,
+      retaining: 0,
+      kept: 0,
+      unmatched: 0,
+    },
+    {
+      name: "single orphan tag needs no describe pair",
+      tags: [["feature-fts-abcdef1", 1]],
+      deleted: ["feature-fts-abcdef1"],
+      losing: 1,
+      retaining: 0,
+      kept: 0,
+      unmatched: 0,
+    },
+    {
+      name: "multiple candidate aliases count one version",
+      tags: [["branch-sha", 1], ["describe-sha", 1], [
+        "custom-rust_linux_amd64",
+        1,
+      ]],
+      deleted: ["branch-sha", "custom-rust_linux_amd64", "describe-sha"],
+      losing: 1,
+      retaining: 0,
+      kept: 0,
+      unmatched: 0,
+    },
+    {
+      name: "protected alias protects all siblings",
+      tags: [["master", 1], ["master-abcdef1", 1], ["v9.0.0", 1]],
+      deleted: [],
+      losing: 0,
+      retaining: 0,
+      kept: 3,
+      unmatched: 0,
+    },
+    {
+      name: "keep alias outside include protects its digest",
+      tags: [["master-abcdef1", 1], ["master", 1]],
+      include: ["^master-[0-9a-f]+$"],
+      deleted: [],
+      losing: 0,
+      retaining: 0,
+      kept: 1,
+      unmatched: 1,
+    },
+    {
+      name: "later-sorting release alias protects earlier candidate",
+      tags: [["a-build", 1], ["v9.0.0", 1]],
+      deleted: [],
+      losing: 0,
+      retaining: 0,
+      kept: 2,
+      unmatched: 0,
+    },
+    {
+      name: "keep digest does not protect another build of the same branch",
+      tags: [["master-aaaaaaa", 1], ["master-bbbbbbb", 2], ["master", 2]],
+      deleted: ["master-aaaaaaa"],
+      losing: 1,
+      retaining: 0,
+      kept: 2,
+      unmatched: 0,
+    },
+    {
+      name: "unmatched alias remains",
+      tags: [["master-abcdef1", 1], ["custom-pin", 1]],
+      include: ["^master-[0-9a-f]+$"],
+      deleted: ["master-abcdef1"],
+      losing: 0,
+      retaining: 1,
+      kept: 0,
+      unmatched: 1,
+    },
+    {
+      name: "fully untagged and retained versions coexist",
+      tags: [["a-build", 1], ["b-build", 2], ["master", 2]],
+      deleted: ["a-build"],
+      losing: 1,
+      retaining: 0,
+      kept: 2,
+      unmatched: 0,
+    },
+    {
+      name: "newest old version is also selected",
+      tags: [["older-build", 1], ["newest-build", 2]],
+      deleted: ["newest-build", "older-build"],
+      losing: 2,
+      retaining: 0,
+      kept: 0,
+      unmatched: 0,
+    },
+  ];
+
+  for (
+    const { name, tags, include, deleted, losing, retaining, kept, unmatched }
+      of aliasCases
+  ) {
+    await t.step(`alias independence: ${name}`, () => {
+      const scoped = {
+        ...config,
+        policies: [{
+          ...policy,
+          include_tag_patterns: include ?? policy.include_tag_patterns,
+        }],
+      };
+      const versions = new Map([[digest(1), { createTime: daysAgo(90) }], [
+        digest(2),
+        { createTime: daysAgo(60) },
+      ]]);
+      const report = planPackage(
+        scoped,
+        "hub",
+        pkg,
+        versions,
+        new Map(tags.map(([tag, version]) => [tag, digest(version)])),
+        now,
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.tag),
+        deleted,
+        "candidate aliases",
+      );
+      assertEquals(
+        report.candidate_tags,
+        deleted.length,
+        "candidate tag count",
+      );
+      assertEquals(
+        report.versions_losing_all_tags,
+        losing,
+        "versions losing all tags",
+      );
+      assertEquals(
+        report.candidate_versions_retaining_tags,
+        retaining,
+        "versions retaining aliases",
+      );
+      assertEquals(report.kept_tags, kept, "kept tags");
+      assertEquals(
+        report.skipped.no_matching_policy ?? 0,
+        unmatched,
+        "unmatched tags",
+      );
+    });
+  }
+});
+
+Deno.test("summary details", async (t) => {
+  const summaryCases = [
+    { name: "no details", limit: 0, shown: 0, omitted: 3 },
+    { name: "partial first package", limit: 1, shown: 1, omitted: 2 },
+    { name: "global limit across packages", limit: 2, shown: 2, omitted: 1 },
+    { name: "all details", limit: 3, shown: 3, omitted: 0 },
+    { name: "limit larger than report", limit: 10, shown: 3, omitted: 0 },
+    { name: "default limit", limit: undefined, shown: 3, omitted: 0 },
+  ];
+
+  for (const { name, limit, shown, omitted } of summaryCases) {
+    await t.step(`summary: ${name}`, () => {
+      const first = planPackage(
+        config,
+        "hub",
+        pkg,
+        oldVersions,
+        new Map([["a-build", digest(1)]]),
+        now,
+      );
+      const second = planPackage(
+        config,
+        "hub",
+        pkg,
+        oldVersions,
+        new Map([["b-build", digest(1)], ["c-build", digest(1)]]),
+        now,
+      );
+      const output = markdown({
+        totals: {
+          repositories: 2,
+          packages: 2,
+          candidate_tags: 3,
+          delete_requests_sent: 0,
+        },
+        summary_max_tag_details: limit,
+        repositories: {
+          "us/hub": { packages: { [pkg]: first } },
+          "us/hub-enterprise": { packages: { [pkg]: second } },
+        },
+      });
+      for (
+        const text of [
+          "Total summary",
+          "Package summary",
+          "Tags that would be deleted",
+          "Versions losing all tags",
+          "Candidate versions retaining tags",
+          "| delete_requests_sent | 0 |",
+          `Summary shows ${shown} tag details; ${omitted} additional details`,
+        ]
+      ) {
+        assertEquals(output.includes(text), true, `summary contains ${text}`);
+      }
+      for (const [index, tag] of ["a-build", "b-build", "c-build"].entries()) {
+        assertEquals(
+          output.includes(`\`${tag}\``),
+          index < shown,
+          `visibility of ${tag}`,
+        );
+      }
+    });
+  }
+});
+
+Deno.test("summary: empty inventory renders without undefined metrics", () => {
+  const empty = planPackage(config, "hub", pkg, new Map(), new Map(), now);
+  const output = markdown({
+    totals: { candidate_tags: 0, delete_requests_sent: 0 },
+    repositories: { "us/hub": { packages: { [pkg]: empty } } },
+  });
+  assertEquals(
+    output.includes("Summary shows 0 tag details; 0 additional details"),
+    true,
+    "empty summary",
+  );
+  assertEquals(output.includes("undefined"), false, "defined metrics");
+});
+
+Deno.test("tidbx nextgen and TiProxy tag classification", async (t) => {
+  const cases: {
+    name: string;
+    tag: string;
+    tiproxy?: boolean;
+    expected: "delete" | "protected" | "unmatched";
+  }[] = [
+    {
+      name: "main nextgen build",
+      tag: "main-abcdef1-nextgen",
+      expected: "delete",
+    },
+    {
+      name: "master legacy profile build",
+      tag: "master-abcdef1-next-gen",
+      expected: "delete",
+    },
+    {
+      name: "nextgen release branch with appended profile",
+      tag: "release-nextgen-202611-abcdef1-nextgen_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "feature branch build",
+      tag: "feature-fts-abcdef1-next-gen_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "dedicated branch build",
+      tag: "dedicated-tenant-abcdef1-nextgen_darwin_amd64",
+      expected: "delete",
+    },
+    {
+      name: "cloud-engine branch build",
+      tag: "cloud-engine-abcdef1-next-gen_darwin_arm64",
+      expected: "delete",
+    },
+    {
+      name: "embedded profile branch",
+      tag: "release-nextgen-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "dated nextgen branch build",
+      tag: "release-nextgen-202611-abcdef1_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "dated legacy branch build",
+      tag: "release-next-gen-202611-abcdef1_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "embedded profile in arbitrary ref",
+      tag: "feature-nextgen-fts-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "ref already contains profile",
+      tag: "nextgen-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "producer adds profile to legacy branch spelling",
+      tag: "release-next-gen-202611-abcdef1-nextgen",
+      expected: "delete",
+    },
+    { name: "six-digit SHA", tag: "master-abcdef-nextgen", expected: "delete" },
+    {
+      name: "ten-digit SHA",
+      tag: "master-abcdef1234-next-gen",
+      expected: "delete",
+    },
+    {
+      name: "five-digit SHA",
+      tag: "master-abcde-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "eleven-digit SHA",
+      tag: "master-abcdef12345-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "non-hex SHA",
+      tag: "master-abcdeg1-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "classic profile absent",
+      tag: "master-abcdef1",
+      expected: "unmatched",
+    },
+    {
+      name: "enterprise profile",
+      tag: "master-abcdef1-enterprise",
+      expected: "unmatched",
+    },
+    {
+      name: "unsupported platform",
+      tag: "master-abcdef1-nextgen_linux_riscv64",
+      expected: "unmatched",
+    },
+    {
+      name: "trailing junk",
+      tag: "master-abcdef1-nextgen_linux_amd64-extra",
+      expected: "unmatched",
+    },
+    {
+      name: "calendar describe nextgen",
+      tag: "v26.3.1-2-gabcdef1-nextgen",
+      expected: "delete",
+    },
+    {
+      name: "calendar describe legacy profile",
+      tag: "v26.3.1-2-gabcdef1-next-gen_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "prerelease describe with profile suffix",
+      tag: "v9.0.0-beta.2.pre-11-gabcdef1-nextgen",
+      expected: "delete",
+    },
+    {
+      name: "describe from nextgen ref",
+      tag: "v8.5.4-nextgen-2-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "describe from dated nextgen ref",
+      tag: "v8.5.4-nextgen.202611.1-2-gabcdef1_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "describe from dated legacy ref",
+      tag: "v8.5.4-next-gen.202611.1-2-gabcdef1_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "full describe SHA",
+      tag: `v26.3.1-2-g${"a".repeat(40)}-nextgen`,
+      expected: "delete",
+    },
+    {
+      name: "full embedded-profile describe SHA",
+      tag: `v8.5.4-nextgen.202611.1-2-g${"a".repeat(40)}`,
+      expected: "delete",
+    },
+    {
+      name: "oversized describe SHA",
+      tag: `v26.3.1-2-g${"a".repeat(41)}-nextgen`,
+      expected: "unmatched",
+    },
+    {
+      name: "non-semver describe",
+      tag: "nightly-2-gabcdef1-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "profile-less calendar describe",
+      tag: "v26.3.1-2-gabcdef1",
+      expected: "unmatched",
+    },
+    { name: "floating main", tag: "main-nextgen", expected: "protected" },
+    {
+      name: "floating master",
+      tag: "master-next-gen_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "classic release branch is not a nextgen floating ref",
+      tag: "release-8.5-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "classic beta release branch is not a nextgen floating ref",
+      tag: "release-9.0-beta.2-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "floating dedicated branch",
+      tag: "dedicated-nextgen",
+      expected: "protected",
+    },
+    {
+      name: "floating cloud-engine branch",
+      tag: "cloud-engine-next-gen",
+      expected: "protected",
+    },
+    {
+      name: "floating feature branch",
+      tag: "feature-fts-nextgen",
+      expected: "protected",
+    },
+    {
+      name: "floating nextgen release",
+      tag: "release-nextgen",
+      expected: "protected",
+    },
+    {
+      name: "branch month is not a SHA",
+      tag: "release-nextgen-202611_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "legacy branch month is not a SHA",
+      tag: "release-next-gen-202611_linux_arm64",
+      expected: "protected",
+    },
+    {
+      name: "legacy branch with appended profile",
+      tag: "release-next-gen-202611-nextgen",
+      expected: "protected",
+    },
+    { name: "calendar release", tag: "v26.3.1-nextgen", expected: "protected" },
+    {
+      name: "legacy calendar release",
+      tag: "v26.3.1-next-gen_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "calendar release ref plus SHA",
+      tag: "v26.3.1-abcdef1-nextgen_linux_arm64",
+      expected: "protected",
+    },
+    {
+      name: "nextgen dated release",
+      tag: "v8.5.4-nextgen.202611.1",
+      expected: "protected",
+    },
+    {
+      name: "nextgen dated release ref plus SHA",
+      tag: "v8.5.4-nextgen.202611.1-abcdef1",
+      expected: "protected",
+    },
+    { name: "classic release in tidbx", tag: "v8.5.4", expected: "protected" },
+    { name: "unclassified pin", tag: "custom-pin", expected: "unmatched" },
+    {
+      name: "TiProxy main build without profile",
+      tiproxy: true,
+      tag: "main-abcdef1",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy dated branch build",
+      tiproxy: true,
+      tag: "release-nextgen-202611-abcdef1_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy legacy branch build",
+      tiproxy: true,
+      tag: "release-next-gen-202611-abcdef1_linux_arm64",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy calendar describe without profile",
+      tiproxy: true,
+      tag: "v26.3.1-2-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy nextgen describe without extra suffix",
+      tiproxy: true,
+      tag: "v8.5.4-nextgen.202611.1-2-gabcdef1_linux_amd64",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy legacy describe without extra suffix",
+      tiproxy: true,
+      tag: "v8.5.4-next-gen.202611.1-2-gabcdef1",
+      expected: "delete",
+    },
+    {
+      name: "TiProxy full describe SHA",
+      tiproxy: true,
+      tag: `v26.3.1-2-g${"a".repeat(40)}`,
+      expected: "delete",
+    },
+    {
+      name: "TiProxy floating main",
+      tiproxy: true,
+      tag: "main",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy does not protect a classic release branch in tidbx",
+      tiproxy: true,
+      tag: "release-8.5",
+      expected: "unmatched",
+    },
+    {
+      name: "TiProxy branch month is not a SHA",
+      tiproxy: true,
+      tag: "release-nextgen-202611_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy legacy branch month",
+      tiproxy: true,
+      tag: "release-next-gen-202611",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy calendar release without profile",
+      tiproxy: true,
+      tag: "v26.3.1",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy calendar release ref plus SHA",
+      tiproxy: true,
+      tag: "v26.3.1-abcdef1_linux_amd64",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy nextgen release",
+      tiproxy: true,
+      tag: "v8.5.4-nextgen.202611.1",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy nextgen release ref plus SHA",
+      tiproxy: true,
+      tag: "v8.5.4-nextgen.202611.1-abcdef1",
+      expected: "protected",
+    },
+    {
+      name: "TiProxy does not use appended nextgen profile",
+      tiproxy: true,
+      tag: "main-abcdef1-nextgen",
+      expected: "unmatched",
+    },
+    {
+      name: "TiProxy appended legacy profile",
+      tiproxy: true,
+      tag: "v26.3.1-2-gabcdef1-next-gen",
+      expected: "unmatched",
+    },
+    {
+      name: "TiProxy enterprise profile",
+      tiproxy: true,
+      tag: "main-abcdef1-enterprise",
+      expected: "unmatched",
+    },
+  ];
+  const broadIncludeConfig = {
+    ...realConfig,
+    policies: realConfig.policies.map((rule) => ({
+      ...rule,
+      include_tag_patterns: ["^.*$"],
+    })),
+  };
+  for (const { name, tag, tiproxy, expected } of cases) {
+    await t.step(name, () => {
+      const packageNames = tiproxy
+        ? ["pingcap/tiproxy/image", "pingcap/tiproxy/package"]
+        : [pkg];
+      for (const packageName of packageNames) {
+        const tags = new Map([[tag, digest(1)]]);
+        const report = planPackage(
+          realConfig,
+          "tidbx",
+          packageName,
+          realVersions,
+          tags,
+          now,
+        );
+        const rule = tiproxy ? "tidbx-tiproxy-builds" : "tidbx-nextgen-builds";
+        assertEquals(
+          report.delete_tags.map((item) => ({
+            tag: item.tag,
+            rule: item.rule,
+          })),
+          expected === "delete" ? [{ tag, rule }] : [],
+          `${packageName} candidates`,
+        );
+        const broad = planPackage(
+          broadIncludeConfig,
+          "tidbx",
+          packageName,
+          realVersions,
+          tags,
+          now,
+        );
+        assertEquals(
+          broad.skipped.protected_tag ?? 0,
+          expected === "protected" ? 1 : 0,
+          `${packageName} keep protection`,
+        );
+        assertEquals(
+          broad.candidate_tags,
+          expected === "protected" ? 0 : 1,
+          `${packageName} broad include`,
+        );
+      }
+    });
+  }
+});
+
+Deno.test("tidbx package and repository boundaries", async (t) => {
+  const cases = [
+    {
+      repository: "tidbx",
+      packageName: "pingcap/ticdc/image",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiflow/images/dm",
+      tag: "master-abcdef1-next-gen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "tikv/pd/image",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "tikv/tikv/image",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tidb/images/tidb-server",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tidb/images/tidb-lightning",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tidb/images/dumpling",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiflash/image",
+      tag: "master-abcdef1-nextgen",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tidb/package",
+      tag: "release-nextgen-202611-abcdef1_darwin_arm64",
+      rule: "tidbx-nextgen-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiproxy/image",
+      tag: "main-abcdef1",
+      rule: "tidbx-tiproxy-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiproxy/package",
+      tag: "main-abcdef1_linux_amd64",
+      rule: "tidbx-tiproxy-builds",
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiproxy/image",
+      tag: "main-abcdef1-nextgen",
+      rule: null,
+    },
+    {
+      repository: "tidbx",
+      packageName: "pingcap/tiproxy/custom",
+      tag: "main-abcdef1-nextgen",
+      rule: null,
+    },
+    {
+      repository: "hub",
+      packageName: pkg,
+      tag: "main-abcdef1-nextgen",
+      rule: null,
+    },
+    {
+      repository: "hub-enterprise",
+      packageName: pkg,
+      tag: "main-abcdef1-next-gen",
+      rule: null,
+    },
+    {
+      repository: "serverless",
+      packageName: pkg,
+      tag: "main-abcdef1-nextgen",
+      rule: null,
+    },
+  ];
+  for (const { repository, packageName, tag, rule } of cases) {
+    await t.step(`${repository}/${packageName}:${tag}`, () => {
+      const report = planPackage(
+        realConfig,
+        repository,
+        packageName,
+        realVersions,
+        new Map([[tag, digest(1)]]),
+        now,
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.rule),
+        rule ? [rule] : [],
+        "selected policy",
+      );
+    });
+  }
+});
+
+Deno.test("tidbx generated alias sets and retention age", async (t) => {
+  // These sets come from rendering build-package-images.sh.tmpl; no images are pushed.
+  const cases = [
+    {
+      name: "nextgen and legacy aliases coexist with floating branch tags",
+      packageName: pkg,
+      tags: [
+        "master-abcdef1-nextgen_linux_amd64",
+        "master-abcdef1-next-gen_linux_amd64",
+        "master-nextgen_linux_amd64",
+        "master-next-gen_linux_amd64",
+        "v26.3.1-2-gabcdef1-nextgen_linux_amd64",
+        "v26.3.1-2-gabcdef1-next-gen_linux_amd64",
+      ],
+      age: 361,
+      candidates: 0,
+      losing: 0,
+    },
+    {
+      name: "old nextgen alias set loses all tags",
+      packageName: pkg,
+      tags: [
+        "master-abcdef1-nextgen_linux_amd64",
+        "master-abcdef1-next-gen_linux_amd64",
+        "v26.3.1-2-gabcdef1-nextgen_linux_amd64",
+        "v26.3.1-2-gabcdef1-next-gen_linux_amd64",
+      ],
+      age: 361,
+      candidates: 4,
+      losing: 1,
+    },
+    {
+      name: "embedded profile branch protects its entire digest",
+      packageName: pkg,
+      tags: [
+        "release-nextgen-202611-abcdef1_linux_amd64",
+        "release-nextgen-202611_linux_amd64",
+        "v8.5.4-nextgen.202611.1-2-gabcdef1_linux_amd64",
+      ],
+      age: 361,
+      candidates: 0,
+      losing: 0,
+    },
+    {
+      name: "TiProxy dated branch protects its entire digest",
+      packageName: "pingcap/tiproxy/image",
+      tags: [
+        "release-nextgen-202611-abcdef1_linux_amd64",
+        "release-nextgen-202611_linux_amd64",
+        "v26.3.1-2-gabcdef1_linux_amd64",
+      ],
+      age: 361,
+      candidates: 0,
+      losing: 0,
+    },
+    {
+      name: "nextgen exact age threshold",
+      packageName: pkg,
+      tags: ["master-abcdef1-nextgen"],
+      age: 360,
+      candidates: 1,
+      losing: 1,
+    },
+    {
+      name: "recent nextgen build",
+      packageName: pkg,
+      tags: ["master-abcdef1-nextgen"],
+      age: 359,
+      candidates: 0,
+      losing: 0,
+    },
+    {
+      name: "TiProxy exact age threshold",
+      packageName: "pingcap/tiproxy/image",
+      tags: ["main-abcdef1"],
+      age: 360,
+      candidates: 1,
+      losing: 1,
+    },
+    {
+      name: "recent TiProxy build",
+      packageName: "pingcap/tiproxy/image",
+      tags: ["main-abcdef1"],
+      age: 359,
+      candidates: 0,
+      losing: 0,
+    },
+  ];
+  for (const { name, packageName, tags, age, candidates, losing } of cases) {
+    await t.step(name, () => {
+      const versions = new Map([[digest(1), { createTime: daysAgo(age) }]]);
+      const report = planPackage(
+        realConfig,
+        "tidbx",
+        packageName,
+        versions,
+        new Map(tags.map((tag) => [tag, digest(1)])),
+        now,
+      );
+      assertEquals(report.candidate_tags, candidates, "candidate aliases");
+      assertEquals(
+        report.versions_losing_all_tags,
+        losing,
+        "versions losing all aliases",
+      );
+      assertEquals(
+        report.candidate_versions_retaining_tags,
+        candidates > 0 && losing === 0 ? 1 : 0,
+        "versions retaining aliases",
+      );
+    });
+  }
+});
+
+Deno.test("tidbx floating release dates and hotfix branches", async (t) => {
+  const cases = [
+    { name: "new six-digit month", branch: "release-nextgen-202611" },
+    { name: "legacy eight-digit date", branch: "release-nextgen-20251023" },
+    {
+      name: "observed hotfix branch",
+      branch: "release-nextgen-26.3.9-20261207",
+    },
+    {
+      name: "legacy profile spelling with month",
+      branch: "release-next-gen-202611",
+    },
+    {
+      name: "legacy profile spelling with date",
+      branch: "release-next-gen-20251023",
+    },
+    {
+      name: "legacy profile spelling with hotfix",
+      branch: "release-next-gen-26.3.9-20261207",
+    },
+  ];
+  const ages = [
+    { name: "old", days: 361, eligible: true },
+    { name: "exact threshold", days: 360, eligible: true },
+    { name: "recent", days: 3, eligible: false },
+  ];
+  const packageNames = [
+    "pingcap/tidb/images/tidb-server",
+    "pingcap/tiproxy/image",
+    "pingcap/tiproxy/package",
+  ];
+  const broadIncludeConfig = {
+    ...realConfig,
+    policies: realConfig.policies.map((rule) => ({
+      ...rule,
+      include_tag_patterns: ["^.*$"],
+    })),
+  };
+  for (const { name, branch } of cases) {
+    for (const age of ages) {
+      await t.step(`${name}: ${age.name}`, () => {
+        const floating = [
+          branch,
+          `${branch}_linux_amd64`,
+          `${branch}_linux_arm64`,
+        ];
+        const historical = [
+          `${branch}-029f8b6`,
+          `${branch}-029f8b6_linux_amd64`,
+          `${branch}-029f8b6_linux_arm64`,
+        ].sort();
+        const versions = new Map([[digest(1), {
+          createTime: daysAgo(age.days),
+        }]]);
+        const tags = new Map(
+          [...floating, ...historical].map((tag) => [tag, digest(1)]),
+        );
+        for (const packageName of packageNames) {
+          const report = planPackage(
+            realConfig,
+            "tidbx",
+            packageName,
+            versions,
+            tags,
+            now,
+          );
+          assertEquals(
+            report.delete_tags.map((item) => item.tag),
+            [],
+            `${packageName} protects all aliases on a kept digest`,
+          );
+          assertEquals(
+            report.kept_tags,
+            6,
+            `${packageName} protects floating refs and their exact aliases`,
+          );
+          assertEquals(
+            report.skipped.protected_tag,
+            3,
+            `${packageName} explicitly protects all floating refs`,
+          );
+          assertEquals(
+            report.skipped.protected_digest,
+            3,
+            `${packageName} protects historical aliases via their digest`,
+          );
+          assertEquals(
+            report.versions_losing_all_tags,
+            0,
+            `${packageName} remains tagged`,
+          );
+          assertEquals(
+            report.candidate_versions_retaining_tags,
+            0,
+            `${packageName} has no candidates on protected digests`,
+          );
+          const broad = planPackage(
+            broadIncludeConfig,
+            "tidbx",
+            packageName,
+            versions,
+            tags,
+            now,
+          );
+          assertEquals(
+            broad.skipped.protected_tag,
+            3,
+            `${packageName} keeps refs even with broad includes`,
+          );
+          const historyOnly = planPackage(
+            realConfig,
+            "tidbx",
+            packageName,
+            versions,
+            new Map(historical.map((tag) => [tag, digest(1)])),
+            now,
+          );
+          assertEquals(
+            historyOnly.versions_losing_all_tags,
+            age.eligible ? 1 : 0,
+            `${packageName} historical aliases are not protected by a prefix match`,
+          );
+        }
+      });
+    }
+  }
+});
+
+Deno.test("tidbx dated floating branches with appended profile aliases", async (t) => {
+  const cases = [
+    { branch: "release-nextgen-202611", profile: "nextgen" },
+    { branch: "release-nextgen-20251023", profile: "next-gen" },
+    { branch: "release-next-gen-20251023", profile: "nextgen" },
+    { branch: "release-nextgen-26.3.9-20261207", profile: "next-gen" },
+    { branch: "release-next-gen-26.3.9-20261207", profile: "nextgen" },
+  ];
+  for (const { branch, profile } of cases) {
+    await t.step(`${branch}-${profile}`, () => {
+      const floating = `${branch}-${profile}_linux_amd64`;
+      const historical = `${branch}-029f8b6-${profile}_linux_amd64`;
+      const report = planPackage(
+        realConfig,
+        "tidbx",
+        pkg,
+        realVersions,
+        new Map([[floating, digest(1)], [historical, digest(1)]]),
+        now,
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.tag),
+        [],
+        "floating ref protects its ref-plus-SHA alias",
+      );
+      assertEquals(
+        report.skipped.protected_tag,
+        1,
+        "dated floating ref remains protected",
+      );
+      assertEquals(
+        report.skipped.protected_digest,
+        1,
+        "exact alias inherits digest protection",
+      );
+      assertEquals(
+        report.versions_losing_all_tags,
+        0,
+        "floating alias keeps the version tagged",
+      );
+    });
+  }
+});
+
+Deno.test("nextgen exact deployment tags follow their kept digest", async (t) => {
+  const branch = "release-nextgen-26.3.9-20261207";
+  const exact = `${branch}-029f8b6`;
+  const describe = "v26.3.9-1-g029f8b66fb-nextgen";
+  const oldExact = `${branch}-aaaaaaa`;
+  const oldDescribe = "v26.3.9-1-gaaaaaaa123-nextgen";
+  const cases: {
+    name: string;
+    tags: [string, number][];
+    deleted: string[];
+    losing: number;
+    protectedAliases: number;
+  }[] = [
+    {
+      name:
+        "latest multi-arch build keeps all three tags beyond the age threshold",
+      tags: [[branch, 1], [exact, 1], [describe, 1]],
+      deleted: [],
+      losing: 0,
+      protectedAliases: 2,
+    },
+    {
+      name: "keep works when the branch tag is read after the exact tags",
+      tags: [[describe, 1], [exact, 1], [branch, 1]],
+      deleted: [],
+      losing: 0,
+      protectedAliases: 2,
+    },
+    {
+      name: "moving the branch tag permits cleanup only on the previous digest",
+      tags: [[oldExact, 1], [oldDescribe, 1], [branch, 2], [exact, 2], [
+        describe,
+        2,
+      ]],
+      deleted: [oldExact, oldDescribe].sort(),
+      losing: 1,
+      protectedAliases: 2,
+    },
+    {
+      name:
+        "each platform and the multi-arch index retain their own exact aliases",
+      tags: [
+        [branch, 1],
+        [exact, 1],
+        [describe, 1],
+        [`${branch}_linux_amd64`, 2],
+        [`${exact}_linux_amd64`, 2],
+        [`${describe}_linux_amd64`, 2],
+        [`${branch}_linux_arm64`, 3],
+        [`${exact}_linux_arm64`, 3],
+        [`${describe}_linux_arm64`, 3],
+      ],
+      deleted: [],
+      losing: 0,
+      protectedAliases: 6,
+    },
+    {
+      name: "without a keep alias the exact tags become age-based candidates",
+      tags: [[exact, 1], [describe, 1]],
+      deleted: [exact, describe].sort(),
+      losing: 1,
+      protectedAliases: 0,
+    },
+  ];
+  const versions = new Map(
+    [1, 2, 3].map((n) => [digest(n), { createTime: daysAgo(361) }]),
+  );
+  for (const { name, tags, deleted, losing, protectedAliases } of cases) {
+    await t.step(name, () => {
+      const report = planPackage(
+        realConfig,
+        "tidbx",
+        "pingcap/tidb/images/tidb-server",
+        versions,
+        new Map(tags.map(([tag, n]) => [tag, digest(n)])),
+        now,
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.tag),
+        deleted,
+        "only unprotected digest aliases can be candidates",
+      );
+      assertEquals(
+        report.skipped.protected_digest ?? 0,
+        protectedAliases,
+        "exact deployment aliases inherit keep protection",
+      );
+      assertEquals(
+        report.versions_losing_all_tags,
+        losing,
+        "only old unprotected versions lose all tags",
+      );
+    });
+  }
+});
+
+Deno.test("keep-only policy protects sibling aliases only within its scope", async (t) => {
+  const deleteRule = {
+    ...policy,
+    name: "delete",
+    include_tag_patterns: ["^build$"],
+    keep_tag_patterns: [],
+  };
+  const keepRule = {
+    ...policy,
+    name: "keep",
+    include_tag_patterns: [],
+    keep_tag_patterns: ["^pin$"],
+  };
+  const cases = [
+    {
+      name: "keep in later rule",
+      rules: [deleteRule, keepRule],
+      pinDigest: 1,
+      deleted: [],
+    },
+    {
+      name: "keep in earlier rule",
+      rules: [keepRule, deleteRule],
+      pinDigest: 1,
+      deleted: [],
+    },
+    {
+      name: "different package keep cannot protect this digest",
+      rules: [deleteRule, {
+        ...keepRule,
+        package_patterns: ["^other/package$"],
+      }],
+      pinDigest: 1,
+      deleted: ["build"],
+    },
+    {
+      name: "different repository keep cannot protect this digest",
+      rules: [deleteRule, { ...keepRule, repositories: ["other"] }],
+      pinDigest: 1,
+      deleted: ["build"],
+    },
+    {
+      name: "different digest keep cannot protect this build",
+      rules: [deleteRule, keepRule],
+      pinDigest: 2,
+      deleted: ["build"],
+    },
+  ];
+  const versions = new Map(
+    [1, 2].map((n) => [digest(n), { createTime: daysAgo(90) }]),
+  );
+  for (const { name, rules, pinDigest, deleted } of cases) {
+    await t.step(name, () => {
+      const report = planPackage(
+        { ...config, policies: rules },
+        "hub",
+        pkg,
+        versions,
+        new Map([["build", digest(1)], ["pin", digest(pinDigest)]]),
+        now,
+      );
+      assertEquals(
+        report.delete_tags.map((item) => item.tag),
+        deleted,
+        "digest protection scope",
+      );
+      assertEquals(
+        report.skipped.protected_digest ?? 0,
+        deleted.length ? 0 : 1,
+        "keep alias outside include still protects siblings",
+      );
+    });
+  }
+});

@@ -7,32 +7,91 @@ repository cleanup policy, or deletes a version.
 
 ## Configuration
 
-[`gar-retention.yaml`](./gar-retention.yaml) contains the repository allowlist
-and ordered rules. A rule can configure:
+[`gar-retention.yaml`](./gar-retention.yaml) contains the shared `project` and
+`location`, a `repositories` allowlist of repository names, and ordered rules.
+All listed repositories are scanned in that project and location.
+Each rule's `repositories` list selects repository names by exact match (for
+example, `hub`), without a location prefix or regular expressions. Only
+repositories in the top-level allowlist are scanned. A rule can configure:
 
-- `include_tag_patterns` and `exclude_tag_patterns` for tag matching;
+- `include_tag_patterns` to select tags for age-based cleanup;
 - `older_than_days`, based on the GAR version `createTime`;
-- `keep_latest_per_stream`, where a stream is branch/profile/platform;
-- `keep_tag_patterns` for formal releases and other protected aliases;
-- `delete_aliases: group`, which reports the complete verified build/describe
-  alias group rather than removing only one alias.
+- `keep_tag_patterns` for formal releases and other protected aliases.
 
-Keep and safety checks win over deletion matches. A candidate must have an
-exact build/describe pair with no extra alias, be older than the rule threshold,
-and not be among the newest configured groups for any of its streams. The job
-only reports candidates; `delete_requests_sent` is always `0`.
+The first matching include rule supplies a tag's age threshold. Before selecting
+any candidates, the script checks all tags in the package against keep patterns
+from every rule covering that repository and package. A keep match protects the
+entire digest and all its aliases, even if the kept tag does not match an include
+rule. This protects exact deployment tags on the current branch build. Protection
+does not extend to other digests, packages or repositories.
+
+Tags outside the include patterns remain untouched. On an unprotected digest,
+each tag is selected independently by include pattern and age; deletion of one
+tag does not imply deletion of other aliases. No build-tag parser, alias pairing,
+or latest-build count is involved.
+
+Age is measured from the version's GAR `createTime`, not the tag's creation,
+last pull, or last retag time. Missing or invalid version metadata is skipped.
+The configured release keep pattern protects version refs (including prereleases
+and ref-plus-SHA tags), while allowing git-describe build tags to be selected.
+The job only reports candidates; `delete_requests_sent` is always `0`.
+
+### Repository-specific rules
+
+All current rules use a 360-day version-age threshold.
+
+| Rule | Repositories and packages | Historical build tags |
+|---|---|---|
+| `classic-kernel-builds` | `hub`, `hub-enterprise`; all packages | Unprofiled, enterprise and failpoint ref-plus-SHA and git-describe tags |
+| `tidbx-nextgen-builds` | `tidbx`; excludes the `pingcap/tiproxy/` namespace | Both `nextgen` and `next-gen`, whether appended as a profile suffix or already present in the ref/version |
+| `tidbx-tiproxy-builds` | `tidbx`; `pingcap/tiproxy/image` and `pingcap/tiproxy/package` | Unprofiled ref-plus-SHA and git-describe tags, including calendar versions |
+
+The build script does not append another nextgen profile suffix when the base
+tag already contains `nextgen`. For example, both
+`master-abcdef1-nextgen_linux_amd64` and
+`release-nextgen-202611-abcdef1_linux_amd64` are historical build tags.
+Version tags can likewise be `v26.3.1-2-gabcdef1-next-gen` or
+`v8.5.4-nextgen.202611.1-2-gabcdef1`.
+
+TiProxy is built with the `release` profile, even for nextgen delivery, as
+specified by `packages.yaml.tmpl` and `delivery.yaml`. Its historical tags can
+therefore be `main-abcdef1` or `v26.3.1-2-gabcdef1`, without a profile suffix.
+Its separate rule prevents that exception from selecting unprofiled builds in
+other packages. Release refs (including ref-plus-SHA aliases) remain protected.
+
+Both tidbx rules explicitly keep floating release branch tags with a six-digit
+month (`release-nextgen-202611`), a legacy eight-digit date
+(`release-nextgen-20251023`), or a hotfix version and date
+(`release-nextgen-26.3.9-20261207`). The `next-gen` spelling and platform suffixes
+are supported too. These numeric dates otherwise look like short SHAs.
+Appending a commit SHA, for example `release-nextgen-26.3.9-20261207-029f8b6`,
+selects a historical build only once its version reaches the age threshold and
+no keep alias protects that digest.
+A floating branch tag protects all aliases on its digest. For example, if
+`release-nextgen-26.3.9-20261207`,
+`release-nextgen-26.3.9-20261207-029f8b6` and
+`v26.3.9-1-g029f8b66fb-nextgen` point to the same digest, all three are preserved
+regardless of age. When the branch tag moves to a new digest, aliases left on
+the old digest can become candidates if no other keep alias protects it.
+Nextgen release branches use these nextgen-specific names, not classic
+`release-X.Y` or `release-X.Y-beta.N` branch names.
 
 ## Action report
 
 The `GAR retention inventory` workflow produces three report sections in the
 Action Summary:
 
-1. total counts for repositories, packages, versions, tags, groups and
-   candidate tags;
-2. one row per package with candidate and keep counts;
+1. total counts for repositories, packages, versions and tags;
+2. one row per package with matched, candidate and kept tag counts, plus counts
+   of candidate versions losing all tags or retaining other aliases;
 3. expandable tag-level details showing the first configured set of tags that
-   would be deleted, together with its digest, rule, build and creation time;
+   would be deleted, together with its digest, rule and version creation time;
    the complete detail set is in the artifact.
+
+Kept counts cover tags selected by an include pattern. Skip reasons distinguish
+direct keep matches (`protected_tag`) from aliases preserved by another tag on
+their digest (`protected_digest`). Tags outside includes are counted separately
+as `no_matching_policy`, but can still protect their digest through keep patterns.
 
 The complete JSON report is also uploaded as the short-lived
 `gar-retention-dry-run-<run_id>` artifact, so a large full scan does not depend
@@ -50,7 +109,7 @@ With GAR Reader access and Deno 2.8.3:
 
 ```bash
 deno check .github/scripts/gar_retention_inventory.ts
-deno test --allow-read .github/scripts/test_gar_retention_inventory.ts
+deno test --allow-read --allow-env=LOG_TOKENS,LOG_STREAM .github/scripts/
 deno run --allow-net --allow-env --allow-read --allow-run=gcloud \
   .github/scripts/gar_retention_inventory.ts --summary
 ```
@@ -61,3 +120,59 @@ to render a saved JSON report as GitHub-style Markdown.
 The workflow uses the dedicated WIF identity with GAR Reader access only. A
 future execution mode would require a separately approved identity with
 `artifactregistry.tags.delete`; the current workflow has no such permission.
+The implementation must not call version, image, or package deletion APIs.
+
+## Interaction with Terraform cleanup policies
+
+The reviewed source is the sibling `PingCAP-QE/ee-infra` repository under
+`terraform/gcp/pingcap-testing-account/modules/artifact-registry/`. This is a
+source review, not confirmation of the deployed repository settings.
+
+| Repository | Terraform retention | Script scope |
+|---|---|---|
+| `hub`, `hub-enterprise` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate historical tags older than 360 days |
+| `tidbx` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate nextgen and TiProxy historical tags older than 360 days |
+| `internal`, `serverless` | Keep tagged versions; delete untagged versions older than 1 day | Inventory only |
+| `dev` | Keep tagged versions younger than 30 days; delete tagged versions older than 30 days and untagged versions older than 1 day | Inventory only |
+| `hotfix` | Delete versions with `release-` tags older than 30 days; delete untagged versions older than 1 day | Inventory only |
+
+For `hub`, `hub-enterprise` and `tidbx`, tag-only cleanup and Terraform's native cleanup
+complement each other: removing a tag leaves the version and all other tags in
+place. Any remaining tag keeps the version tagged and protected by Terraform.
+Removing the last tag makes the version eligible for native untagged cleanup.
+
+Important operational limits:
+
+- The Terraform `1d` threshold is version age, not a one-day grace period after
+  untagging. A 360-day-old version can be removed in the next cleanup run after
+  losing its last tag. Cleanup runs periodically, approximately within a day.
+- Digest-pinned consumers are not tags and do not protect a version from native
+  cleanup. Needed digests require a persistent tag that does not get selected.
+- A recent tag on an old version inherits the old version age. Neither this
+  script nor the native policy measures time since that tag was added.
+- Any remaining alias keeps a version tagged, even if other historical aliases
+  are removed. The report counts this situation; it does not promise storage
+  reclamation. Include patterns cover classic profiles in `hub` and
+  `hub-enterprise`, and nextgen profiles plus the TiProxy exception in `tidbx`;
+  other profiles and unmatched refs remain untouched. When a remaining alias
+  matches a keep pattern, all aliases of that digest are protected by the script.
+- Tag classification is based on configured name patterns. An arbitrary floating
+  branch tag ending in a SHA-like suffix (for example, `feature-abcdef1`) is
+  indistinguishable from a historical build tag by name alone; any such aliases
+  that must survive need explicit keep patterns.
+- Docker images referenced by a parent manifest are retained by native cleanup.
+  After the parent is deleted, eligible children can be removed in a later run.
+- The script's keep patterns cannot override Terraform's tagged-version delete
+  rules in `dev` or `hotfix`; extending the script's policy scope there requires
+  reviewing those native rules too. Native rules delete versions, not individual
+  tags: in `hotfix`, a version sharing both a `release-` alias and a released
+  `v...` alias can match the branch-delete rule and lose both aliases.
+- The inventory is not an atomic snapshot. A future tag-delete executor must
+  re-read tag targets, re-list the target digest's aliases, and re-evaluate keep
+  protection, policy and age immediately before deleting; saved dry-run reports
+  must not be executed blindly. Tags can still move between that read and
+  deletion, so mutable candidates need coordination with writers. The present
+  workflow is read-only.
+
+Native behavior is documented in Google's [cleanup policy configuration](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy)
+and [cleanup policy overview](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy-overview).

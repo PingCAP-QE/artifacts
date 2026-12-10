@@ -2,41 +2,30 @@
 
 import { parse as parseYaml } from "npm:yaml@2.9.1";
 
-type Repository = { location: string; name: string };
 type Policy = {
   name: string;
-  repository_patterns: string[];
+  repositories: string[];
   package_patterns: string[];
   include_tag_patterns: string[];
-  exclude_tag_patterns: string[];
   keep_tag_patterns: string[];
   older_than_days: number;
-  keep_latest_per_stream: number;
-  delete_aliases: "group";
 };
 type Config = {
   schema_version: number;
   mode: "dry_run";
   project: string;
-  repositories: Repository[];
+  location: string;
+  repositories: string[];
   policies: Policy[];
 };
 type RuntimeOptions = { workers: number; summaryMaxTagDetails: number };
 type Version = { createTime?: string; metadata?: { buildTime?: string } };
-type Tag = { version: string };
-type Build = { branch: string; sha: string; profile: string; platform: string };
-type Entry = { digest: string; platform: string; tags: string[]; createdAt: Date; build: Build };
-type Group = { rule: Policy; package: string; branch: string; profile: string; build: string; entries: Entry[]; tags: string[]; createdAt: Date };
-type CompiledPolicy = { repository: RegExp[]; package: RegExp[]; include: RegExp[]; exclude: RegExp[]; keep: RegExp[] };
+type CompiledPolicy = { package: RegExp[]; include: RegExp[]; keep: RegExp[] };
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const IDENTIFIER = /^[a-z0-9][a-z0-9-]*$/;
 const REPOSITORY = /^[a-z0-9][a-z0-9.-]*$/;
 const PACKAGE = /^[a-z0-9][a-z0-9_.-]*(?:\/[a-z0-9][a-z0-9_.-]*)*$/;
-const VERSION = "v[0-9]+\\.[0-9]+\\.[0-9]+";
-const TAIL = "(?:-(?<profile>enterprise|failpoint|next-gen|nextgen))?(?:_(?<platform>(?:linux|darwin)_(?:amd64|arm64)))?";
-const BUILD = new RegExp(`^(?<branch>main|master|release-[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)-(?<sha>[0-9a-f]{7,12})${TAIL}$`);
-const DESCRIBE = new RegExp(`^${VERSION}(?:-(?:pre|(?:beta|rc)\\.[0-9]+\\.pre))?-[0-9]+-g(?<sha>[0-9a-f]{7,40})${TAIL}$`);
 const policyRegexCache = new WeakMap<Policy, CompiledPolicy>();
 
 function requireValue(condition: unknown, reason: string): asserts condition {
@@ -53,26 +42,23 @@ function regexes(patterns: string[], field: string): RegExp[] {
 
 function validateConfig(raw: unknown): Config {
   const c = raw as Partial<Config>;
-  requireValue(c.schema_version === 3, "unsupported schema");
+  requireValue(c.schema_version === 4, "unsupported schema");
   requireValue(c.mode === "dry_run", "only dry_run mode is supported");
   requireValue(typeof c.project === "string" && IDENTIFIER.test(c.project), "invalid GAR project");
+  requireValue(typeof c.location === "string" && IDENTIFIER.test(c.location), "invalid GAR location");
   requireValue(Array.isArray(c.repositories) && c.repositories.length > 0 && c.repositories.length <= 30, "invalid repository allowlist");
-  const coordinates = c.repositories!.map((repo) => {
-    requireValue(repo && IDENTIFIER.test(repo.location) && REPOSITORY.test(repo.name), "invalid repository coordinates");
-    return `${repo.location}/${repo.name}`;
-  });
-  requireValue(new Set(coordinates).size === coordinates.length, "duplicate repository coordinates");
+  requireValue(c.repositories.every((repo) => typeof repo === "string" && REPOSITORY.test(repo)), "invalid repository name");
+  requireValue(new Set(c.repositories).size === c.repositories.length, "duplicate repository coordinates");
   requireValue(Array.isArray(c.policies) && c.policies.length > 0 && c.policies.length <= 30, "invalid policies");
   for (const policy of c.policies!) {
     requireValue(typeof policy.name === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(policy.name), "invalid policy name");
-    regexes(policy.repository_patterns, "repository");
+    requireValue(Array.isArray(policy.repositories) && policy.repositories.length > 0 && policy.repositories.length <= 30, "invalid policy repositories");
+    requireValue(policy.repositories.every((repo) => typeof repo === "string" && REPOSITORY.test(repo)), "invalid policy repository name");
+    requireValue(new Set(policy.repositories).size === policy.repositories.length, "duplicate policy repositories");
     regexes(policy.package_patterns, "package");
     regexes(policy.include_tag_patterns, "include tag");
-    regexes(policy.exclude_tag_patterns, "exclude tag");
     regexes(policy.keep_tag_patterns, "keep tag");
     requireValue(policy.older_than_days >= 30 && policy.older_than_days <= 3660, "invalid age");
-    requireValue(Number.isInteger(policy.keep_latest_per_stream) && policy.keep_latest_per_stream >= 0 && policy.keep_latest_per_stream <= 100, "invalid keep count");
-    requireValue(policy.delete_aliases === "group", "only group tag deletion is supported");
   }
   return c as Config;
 }
@@ -99,26 +85,6 @@ function lastPathPart(value: string): string {
   return decodeURIComponent(value.split("/").at(-1)!);
 }
 
-function parseBuild(tag: string): Build | null {
-  const match = tag.match(BUILD);
-  if (!match?.groups) return null;
-  return { branch: match.groups.branch, sha: match.groups.sha, profile: match.groups.profile ?? "community", platform: match.groups.platform ?? "unsuffixed" };
-}
-
-function parseDescribe(tag: string): Build | null {
-  const match = tag.match(DESCRIBE);
-  if (!match?.groups) return null;
-  return { branch: "", sha: match.groups.sha, profile: match.groups.profile ?? "community", platform: match.groups.platform ?? "unsuffixed" };
-}
-
-function exactAliasPair(buildTag: string, aliases: string[]): boolean {
-  if (aliases.length !== 2) return false;
-  const build = parseBuild(buildTag);
-  const other = aliases.find((tag) => tag !== buildTag);
-  const describe = other ? parseDescribe(other) : null;
-  return !!build && !!describe && describe.sha.startsWith(build.sha) && describe.profile === build.profile && describe.platform === build.platform;
-}
-
 function matchesAny(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
 }
@@ -127,32 +93,27 @@ function compiledPolicy(policy: Policy): CompiledPolicy {
   const cached = policyRegexCache.get(policy);
   if (cached) return cached;
   const result = {
-    repository: regexes(policy.repository_patterns, "repository"),
     package: regexes(policy.package_patterns, "package"),
     include: regexes(policy.include_tag_patterns, "include tag"),
-    exclude: regexes(policy.exclude_tag_patterns, "exclude tag"),
     keep: regexes(policy.keep_tag_patterns, "keep tag"),
   };
   policyRegexCache.set(policy, result);
   return result;
 }
 
-function policyFor(config: Config, repository: string, packageName: string, buildTag: string): Policy | null {
-  return config.policies.find((policy) => {
-    const compiled = compiledPolicy(policy);
-    return matchesAny(repository, compiled.repository) && matchesAny(packageName, compiled.package) && matchesAny(buildTag, compiled.include);
-  }) ?? null;
+function policiesFor(config: Config, repository: string, packageName: string): Policy[] {
+  return config.policies.filter((policy) => policy.repositories.includes(repository) && matchesAny(packageName, compiledPolicy(policy).package));
 }
 
 class GAR {
   private readonly api: string;
   private readonly token: string;
   private readonly packages = new Set<string>();
-  constructor(private readonly config: Config, token: string, private readonly repository: Repository) {
+  constructor(private readonly config: Config, token: string, private readonly repository: string) {
     validateConfig(config);
     requireValue(token && !/\s/.test(token), "invalid or missing GAR access token");
     this.token = token;
-    this.api = `https://artifactregistry.googleapis.com/v1/projects/${config.project}/locations/${repository.location}/repositories/${repository.name}`;
+    this.api = `https://artifactregistry.googleapis.com/v1/projects/${config.project}/locations/${config.location}/repositories/${repository}`;
   }
   private async get(url: string): Promise<Uint8Array> {
     const response = await fetch(url, { headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
@@ -199,79 +160,51 @@ class GAR {
   }
 }
 
-function candidateGroups(config: Config, repository: string, packageName: string, versions: Map<string, Version>, tags: Map<string, string>): { groups: Group[]; skipped: Record<string, number> } {
-  const byDigest = new Map<string, string[]>();
-  for (const [tag, digest] of tags) byDigest.set(digest, [...(byDigest.get(digest) ?? []), tag]);
-  const grouped = new Map<string, Group>();
+function planPackage(config: Config, repository: string, packageName: string, versions: Map<string, Version>, tags: Map<string, string>, now = Date.now()) {
+  const policies = policiesFor(config, repository, packageName);
+  const protectedTags = new Set<string>();
+  const protectedDigests = new Set<string>();
+  // A keep alias protects every tag on its digest, even when that alias does
+  // not match an include rule. Scope stays within this repository and package.
+  for (const [tag, digest] of tags) {
+    if (policies.some((policy) => matchesAny(tag, compiledPolicy(policy).keep))) {
+      protectedTags.add(tag);
+      protectedDigests.add(digest);
+    }
+  }
   const skipped: Record<string, number> = {};
   const skip = (reason: string) => skipped[reason] = (skipped[reason] ?? 0) + 1;
-  for (const [digest, aliases] of byDigest) {
+  const details: { package: string; tag: string; version: string; rule: string; created_at: string; action: string }[] = [];
+  let matchedTags = 0;
+  let keptTags = 0;
+  for (const [tag, digest] of [...tags].sort(([a], [b]) => a.localeCompare(b))) {
+    const policy = policies.find((policy) => matchesAny(tag, compiledPolicy(policy).include));
+    if (!policy) { skip("no_matching_policy"); continue; }
+    matchedTags++;
+    if (protectedDigests.has(digest)) {
+      keptTags++; skip(protectedTags.has(tag) ? "protected_tag" : "protected_digest"); continue;
+    }
     const version = versions.get(digest);
     if (!version || !DIGEST.test(digest)) { skip("incomplete_snapshot"); continue; }
     const createdAt = parseTime(version.createTime);
     if (!createdAt) { skip("missing_create_time"); continue; }
-    for (const buildTag of aliases.filter((tag) => parseBuild(tag))) {
-      const build = parseBuild(buildTag)!;
-      const policy = policyFor(config, repository, packageName, buildTag);
-      if (!policy) continue;
-      const compiled = compiledPolicy(policy);
-      const describeAlias = aliases.find((tag) => {
-        const describe = parseDescribe(tag);
-        return !!describe && describe.sha.startsWith(build.sha) && describe.profile === build.profile && describe.platform === build.platform;
-      });
-      const extraAliases = aliases.filter((tag) => tag !== buildTag && tag !== describeAlias);
-      if (extraAliases.some((tag) => matchesAny(tag, compiled.keep))) { skip("protected_tag"); continue; }
-      if (!exactAliasPair(buildTag, aliases)) { skip("extra_or_unpaired_alias"); continue; }
-      // An exact pair contains the build alias and its describe alias. Any
-      // formal/protected alias would make the pair non-exact and is rejected
-      // above, so keep patterns are applied through that conservative guard.
-      if (matchesAny(buildTag, compiled.exclude)) {
-        skip("protected_tag"); continue;
-      }
-      const key = `${policy.name}\0${build.branch}\0${build.profile}\0${build.sha}`;
-      const group = grouped.get(key) ?? { rule: policy, package: packageName, branch: build.branch, profile: build.profile, build: build.sha, entries: [], tags: [], createdAt };
-      if (!group.entries.some((entry) => entry.digest === digest)) {
-        group.entries.push({ digest, platform: build.platform, tags: [...aliases].sort(), createdAt, build });
-        group.tags.push(...aliases);
-        if (createdAt > group.createdAt) group.createdAt = createdAt;
-      }
-      grouped.set(key, group);
+    if ((now - createdAt.valueOf()) / 86_400_000 < policy.older_than_days) {
+      keptTags++; skip("too_new"); continue;
     }
+    details.push({ package: packageName, tag, version: digest, rule: policy.name, created_at: createdAt.toISOString(), action: "would_delete_tag" });
   }
-  const groups = [...grouped.values()].filter((group) => new Set(group.entries.map((entry) => entry.platform)).size === group.entries.length);
-  for (const group of grouped.values()) if (!groups.includes(group)) skip("duplicate_platform");
-  return { groups, skipped };
-}
-
-function planPackage(config: Config, repository: string, packageName: string, versions: Map<string, Version>, tags: Map<string, string>) {
-  const { groups, skipped } = candidateGroups(config, repository, packageName, versions, tags);
-  const keep = new Set<string>();
-  const streams = new Map<string, Group[]>();
-  for (const group of groups) for (const entry of group.entries) {
-    const key = `${group.rule.name}\0${group.branch}\0${group.profile}\0${entry.platform}`;
-    streams.set(key, [...(streams.get(key) ?? []), group]);
-  }
-  for (const [key, streamGroups] of streams) {
-    const n = streamGroups[0].rule.keep_latest_per_stream;
-    streamGroups.sort((a, b) => b.createdAt.valueOf() - a.createdAt.valueOf() || a.build.localeCompare(b.build));
-    streamGroups.slice(0, n).forEach((group) => keep.add(`${key}\0${group.build}`));
-  }
-  const now = Date.now();
-  const details: Record<string, unknown>[] = [];
-  let candidateGroupCount = 0;
-  let candidateTags = 0;
-  let keptGroups = 0;
-  for (const group of groups) {
-    const ageDays = (now - group.createdAt.valueOf()) / 86_400_000;
-    const latest = group.entries.some((entry: Entry) => keep.has(`${group.rule.name}\0${group.branch}\0${group.profile}\0${entry.platform}\0${group.build}`));
-    if (ageDays < group.rule.older_than_days) { keptGroups++; skipped.too_new = (skipped.too_new ?? 0) + 1; continue; }
-    if (latest) { keptGroups++; skipped.latest_keep = (skipped.latest_keep ?? 0) + 1; continue; }
-    const uniqueTags = [...new Set(group.tags)].sort();
-    candidateGroupCount++;
-    candidateTags += uniqueTags.length;
-    for (const tag of uniqueTags) details.push({ package: packageName, tag, version: group.entries.find((entry: Entry) => entry.tags.includes(tag))!.digest, rule: group.rule.name, build: group.build, created_at: group.createdAt.toISOString(), action: "would_delete_tag" });
-  }
-  return { versions: versions.size, tags: tags.size, matched_groups: groups.length, candidate_groups: candidateGroupCount, candidate_tags: candidateTags, kept_groups: keptGroups, skipped, delete_tags: details };
+  const tagCounts = new Map<string, number>();
+  const candidateCounts = new Map<string, number>();
+  for (const digest of tags.values()) tagCounts.set(digest, (tagCounts.get(digest) ?? 0) + 1);
+  for (const item of details) candidateCounts.set(item.version, (candidateCounts.get(item.version) ?? 0) + 1);
+  const versionsLosingAllTags = [...candidateCounts].filter(([digest, count]) => count === tagCounts.get(digest)).length;
+  return {
+    versions: versions.size, tags: tags.size, matched_tags: matchedTags,
+    candidate_tags: details.length, kept_tags: keptTags,
+    versions_losing_all_tags: versionsLosingAllTags,
+    candidate_versions_retaining_tags: candidateCounts.size - versionsLosingAllTags,
+    skipped, delete_tags: details,
+  };
 }
 
 async function token(): Promise<string> {
@@ -295,13 +228,13 @@ async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<str
   const accessToken = await token();
   const repositories: Record<string, unknown> = {};
   const allRepoReports = await mapLimit(config.repositories, runtime.workers, async (repo) => {
-    const key = `${repo.location}/${repo.name}`;
+    const key = `${config.location}/${repo}`;
     const client = new GAR(config, accessToken, repo);
     const packages = await client.discoverPackages();
     const packageReports: Record<string, unknown> = {};
     const reports = await mapLimit(packages, runtime.workers, async (packageName) => [
       packageName,
-      planPackage(config, key, packageName, await client.versions(packageName), await client.tags(packageName)),
+      planPackage(config, repo, packageName, await client.versions(packageName), await client.tags(packageName)),
     ] as const);
     for (const [packageName, report] of reports) packageReports[packageName] = report;
     return [key, { packages: packageReports }] as const;
@@ -309,18 +242,18 @@ async function scan(config: Config, runtime: RuntimeOptions): Promise<Record<str
   for (const [key, report] of allRepoReports) repositories[key] = report;
   const packageRows: Record<string, unknown>[] = Object.values(repositories).flatMap((repo) => Object.entries((repo as { packages: Record<string, unknown> }).packages).map(([pkg, row]) => ({ package: pkg, ...(row as Record<string, unknown>) } as Record<string, unknown>)));
   const totals = packageRows.reduce((sum, row) => {
-    for (const field of ["versions", "tags", "matched_groups", "candidate_groups", "candidate_tags", "kept_groups"]) sum[field] = Number(sum[field] ?? 0) + Number(row[field] ?? 0);
+    for (const field of ["versions", "tags", "matched_tags", "candidate_tags", "kept_tags", "versions_losing_all_tags", "candidate_versions_retaining_tags"]) sum[field] = Number(sum[field] ?? 0) + Number(row[field] ?? 0);
     return sum;
   }, {} as Record<string, number>);
-  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails, totals: { repositories: config.repositories.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate"] };
+  return { mode: "dry_run", observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails, totals: { repositories: config.repositories.length, packages: packageRows.length, ...totals, delete_requests_sent: 0 }, repositories, limitations: ["full_tag_metadata_scan", "tag_only_dry_run", "no_tag_delete_requests", "no_reclaimable_bytes_estimate", "age_based_on_version_create_time", "non_atomic_inventory"] };
 }
 
 function markdown(report: Record<string, unknown>): string {
   const totals = report.totals as Record<string, unknown>;
   const lines = ["### GAR tag cleanup dry-run", "", "No GAR tag DELETE requests were sent.", "", "#### Total summary", "", "| Metric | Count |", "|---|---:|"];
   for (const [key, value] of Object.entries(totals)) lines.push(`| ${key} | ${String(value)} |`);
-  lines.push("", "#### Package summary", "", "| Package | Versions | Tags | Matched groups | Candidate groups | Candidate tags | Kept groups | Skip reasons |", "|---|---:|---:|---:|---:|---:|---:|---|");
-  for (const [repository, value] of Object.entries(report.repositories as Record<string, { packages: Record<string, Record<string, unknown>> }>)) for (const [pkg, row] of Object.entries(value.packages)) lines.push(`| ${repository}/${pkg} | ${row.versions} | ${row.tags} | ${row.matched_groups} | ${row.candidate_groups} | ${row.candidate_tags} | ${row.kept_groups} | \`${JSON.stringify(row.skipped)}\` |`);
+  lines.push("", "#### Package summary", "", "| Package | Versions | Tags | Matched tags | Candidate tags | Kept tags | Versions losing all tags | Candidate versions retaining tags | Skip reasons |", "|---|---:|---:|---:|---:|---:|---:|---:|---|");
+  for (const [repository, value] of Object.entries(report.repositories as Record<string, { packages: Record<string, Record<string, unknown>> }>)) for (const [pkg, row] of Object.entries(value.packages)) lines.push(`| ${repository}/${pkg} | ${row.versions} | ${row.tags} | ${row.matched_tags} | ${row.candidate_tags} | ${row.kept_tags} | ${row.versions_losing_all_tags} | ${row.candidate_versions_retaining_tags} | \`${JSON.stringify(row.skipped)}\` |`);
   lines.push("", "#### Tags that would be deleted", "");
   const maxDetails = Number(report.summary_max_tag_details ?? 1000);
   let shownDetails = 0;
@@ -356,4 +289,4 @@ async function main() {
 
 if (import.meta.main) main().catch((error) => { console.error(error instanceof Error ? error.message : "GAR dry-run failed"); Deno.exit(2); });
 
-export { BUILD, DESCRIBE, exactAliasPair, markdown, parseBuild, planPackage, validateConfig };
+export { markdown, planPackage, validateConfig };
