@@ -98,7 +98,6 @@ body:
       placeholder: |
         Source image: `tidb-server`
         Dest repos:
-        - hub-zot.pingcap.net/hub/pingcap/tidb/images/tidb-server
         - us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb/images/tidb-server
         Tags: release branch semver and rc tags; include failpoint tags
     validations:

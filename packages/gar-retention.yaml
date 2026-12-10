@@ -1,40 +1,52 @@
-schema_version: 3
+schema_version: 4
 mode: dry_run
 project: pingcap-testing-account
-
-repositories:
-  - location: us
-    name: dev
-  - location: us
-    name: gcr.io
-  - location: us
-    name: hotfix
-  - location: us
-    name: hub
-  - location: us
-    name: hub-enterprise
-  - location: us
-    name: internal
-  - location: us
-    name: serverless
-  - location: us
-    name: tidbx
+location: us
 
 policies:
-  - name: historical-branch-builds
-    repository_patterns:
-      - '^us/(dev|gcr\.io|hotfix|hub|hub-enterprise|internal|serverless|tidbx)$'
+  - name: classic-kernel-builds
+    repositories:
+      - hub
+      - hub-enterprise
     package_patterns:
       - '^.*$'
     include_tag_patterns:
-      - '^(main|master|release-[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?)-[0-9a-f]{7,12}(?:-(?:enterprise|failpoint|next-gen|nextgen))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
-    exclude_tag_patterns:
-      - '^feature-'
-      - '^dedicated-'
+      - '^.+-[0-9a-f]{6,10}(?:-(?:enterprise|failpoint))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # branch/ref plus commit SHA
+      - '^v[0-9]+\.[0-9]+\.[0-9]+.*-[0-9]+-g[0-9a-f]{6,40}(?:-(?:enterprise|failpoint))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # git-describe versions from branch builds
     keep_tag_patterns:
-      - '^v[0-9]+\.'
-      - '^release-'
-      - '^hotfix-'
-    older_than_days: 90
-    keep_latest_per_stream: 2
-    delete_aliases: group
+      - '^(main|master|release-[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?)(?:-(?:enterprise|failpoint))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # floating branch tags
+      # Protect release refs, including prereleases and ref-plus-SHA tags, but not git-describe builds.
+      - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+    older_than_days: 360
+
+  - name: tidbx-nextgen-builds
+    repositories:
+      - tidbx
+    package_patterns:
+      - '^(?!pingcap/tiproxy(?:/|$)).+$'
+    include_tag_patterns:
+      - '^.+-[0-9a-f]{6,10}-(?:nextgen|next-gen)(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # profile appended to ref plus SHA
+      - '^(?:.*-)?(?:nextgen|next-gen)(?:[-.].*)?-[0-9a-f]{6,10}(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # refs already containing the profile do not get another suffix
+      - '^v[0-9]+\.[0-9]+\.[0-9]+.*-[0-9]+-g[0-9a-f]{6,40}-(?:nextgen|next-gen)(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      - '^v[0-9]+\.[0-9]+\.[0-9]+.*-(?:nextgen|next-gen)(?:[.-][0-9a-z]+)*-[0-9]+-g[0-9a-f]{6,40}(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # git-describe of a nextgen version ref
+    keep_tag_patterns:
+      - '^(?:main|master|dedicated|cloud-engine|feature-fts)-(?:nextgen|next-gen)(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      # Keep YYYYMM, YYYYMMDD, and X.Y.Z-YYYYMMDD branch refs; dates resemble SHAs.
+      - '^release-(?:nextgen|next-gen)(?:-(?:[0-9]{6}|[0-9]{8}|[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}))?(?:-(?:nextgen|next-gen))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+    older_than_days: 360
+
+  - name: tidbx-tiproxy-builds
+    repositories:
+      - tidbx
+    package_patterns:
+      - '^pingcap/tiproxy/(?:image|package)$'
+    # TiProxy uses the release profile, including for nextgen and calendar-version builds.
+    include_tag_patterns:
+      - '^.+-[0-9a-f]{6,10}(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      - '^v[0-9]+\.[0-9]+\.[0-9]+.*-[0-9]+-g[0-9a-f]{6,40}(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+    keep_tag_patterns:
+      - '^(?:main|master)(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      - '^release-(?:nextgen|next-gen)(?:-(?:[0-9]{6}|[0-9]{8}|[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+      - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
+    older_than_days: 360
