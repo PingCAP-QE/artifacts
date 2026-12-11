@@ -9,15 +9,8 @@ on:
         required: true
         default: false
   schedule:
-    - cron: '17 3 * * 1'
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/gar-retention-inventory.yaml'
-      - 'packages/gar-retention.yaml'
-      - 'packages/gar-retention.md'
-      - '.github/scripts/gar_retention_inventory.ts'
-      - '.github/scripts/gar_retention_inventory_test.ts'
+    # Daily at 00:00 Asia/Shanghai (16:00 UTC on the preceding day).
+    - cron: '0 16 * * *'
 
 permissions:
   contents: read
@@ -40,7 +33,6 @@ jobs:
           deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts --check-config
       - name: Require live retention authentication
         if: >-
-          github.event_name != 'pull_request' &&
           (vars.GAR_RETENTION_WIF_PROVIDER == '' || vars.GAR_RETENTION_READER_SERVICE_ACCOUNT == '')
         run: |
           echo 'GAR retention requires GAR_RETENTION_WIF_PROVIDER and GAR_RETENTION_READER_SERVICE_ACCOUNT.' >> "$GITHUB_STEP_SUMMARY"
