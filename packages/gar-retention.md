@@ -42,7 +42,7 @@ The job only reports candidates; `delete_requests_sent` is always `0`.
 
 ### Repository-specific rules
 
-All current rules use a 360-day version-age threshold.
+All current rules use a 30-day version-age threshold.
 
 | Rule | Repositories and packages | Historical build tags |
 |---|---|---|
@@ -134,8 +134,8 @@ source review, not confirmation of the deployed repository settings.
 
 | Repository | Terraform retention | Script scope |
 |---|---|---|
-| `hub`, `hub-enterprise` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate historical tags older than 360 days |
-| `tidbx` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate nextgen and TiProxy historical tags older than 360 days |
+| `hub`, `hub-enterprise` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate historical tags on versions at least 30 days old |
+| `tidbx` | Keep tagged versions; delete untagged versions older than 1 day | Evaluate nextgen and TiProxy historical tags on versions at least 30 days old |
 | `internal`, `serverless` | Keep tagged versions; delete untagged versions older than 1 day | Not scanned; no configured rule |
 | `dev` | Keep tagged versions younger than 30 days; delete tagged versions older than 30 days and untagged versions older than 1 day | Not scanned; no configured rule |
 | `hotfix` | Delete versions with `release-` tags older than 30 days; delete untagged versions older than 1 day | Not scanned; no configured rule |
@@ -148,7 +148,7 @@ Removing the last tag makes the version eligible for native untagged cleanup.
 Important operational limits:
 
 - The Terraform `1d` threshold is version age, not a one-day grace period after
-  untagging. A 360-day-old version can be removed in the next cleanup run after
+  untagging. A 30-day-old version can be removed in the next cleanup run after
   losing its last tag. Cleanup runs periodically, approximately within a day.
 - Digest-pinned consumers are not tags and do not protect a version from native
   cleanup. Needed digests require a persistent tag that does not get selected.

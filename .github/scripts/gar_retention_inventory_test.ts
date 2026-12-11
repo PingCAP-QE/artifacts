@@ -28,7 +28,7 @@ const config = {
   policies: [policy],
 };
 const oldVersions = new Map([[digest(1), { createTime: daysAgo(90) }]]);
-const realVersions = new Map([[digest(1), { createTime: daysAgo(361) }]]);
+const realVersions = new Map([[digest(1), { createTime: daysAgo(30) }]]);
 const realConfig = validateConfig(
   parseYaml(
     await Deno.readTextFile(
@@ -1578,7 +1578,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
         "v26.3.1-2-gabcdef1-nextgen_linux_amd64",
         "v26.3.1-2-gabcdef1-next-gen_linux_amd64",
       ],
-      age: 361,
+      age: 31,
       candidates: 0,
       losing: 0,
     },
@@ -1591,7 +1591,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
         "v26.3.1-2-gabcdef1-nextgen_linux_amd64",
         "v26.3.1-2-gabcdef1-next-gen_linux_amd64",
       ],
-      age: 361,
+      age: 31,
       candidates: 4,
       losing: 1,
     },
@@ -1603,7 +1603,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
         "release-nextgen-202611_linux_amd64",
         "v8.5.4-nextgen.202611.1-2-gabcdef1_linux_amd64",
       ],
-      age: 361,
+      age: 31,
       candidates: 0,
       losing: 0,
     },
@@ -1615,7 +1615,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
         "release-nextgen-202611_linux_amd64",
         "v26.3.1-2-gabcdef1_linux_amd64",
       ],
-      age: 361,
+      age: 31,
       candidates: 0,
       losing: 0,
     },
@@ -1623,7 +1623,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
       name: "nextgen exact age threshold",
       packageName: pkg,
       tags: ["master-abcdef1-nextgen"],
-      age: 360,
+      age: 30,
       candidates: 1,
       losing: 1,
     },
@@ -1631,7 +1631,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
       name: "recent nextgen build",
       packageName: pkg,
       tags: ["master-abcdef1-nextgen"],
-      age: 359,
+      age: 29,
       candidates: 0,
       losing: 0,
     },
@@ -1639,7 +1639,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
       name: "TiProxy exact age threshold",
       packageName: "pingcap/tiproxy/image",
       tags: ["main-abcdef1"],
-      age: 360,
+      age: 30,
       candidates: 1,
       losing: 1,
     },
@@ -1647,7 +1647,7 @@ Deno.test("tidbx generated alias sets and retention age", async (t) => {
       name: "recent TiProxy build",
       packageName: "pingcap/tiproxy/image",
       tags: ["main-abcdef1"],
-      age: 359,
+      age: 29,
       candidates: 0,
       losing: 0,
     },
@@ -1700,8 +1700,8 @@ Deno.test("tidbx floating release dates and hotfix branches", async (t) => {
     },
   ];
   const ages = [
-    { name: "old", days: 361, eligible: true },
-    { name: "exact threshold", days: 360, eligible: true },
+    { name: "old", days: 31, eligible: true },
+    { name: "exact threshold", days: 30, eligible: true },
     { name: "recent", days: 3, eligible: false },
   ];
   const packageNames = [
