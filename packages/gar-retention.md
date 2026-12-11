@@ -1,9 +1,11 @@
-# GAR retention full dry-run
+# GAR retention tag cleanup
 
-The retention job is a **full, read-only tag cleanup dry-run**. It uses Deno
-and the GAR REST API to enumerate every configured package, version and tag,
-then evaluates the configured rules. It never calls `tags.delete`, changes a
-repository cleanup policy, or deletes a version.
+The retention job uses Deno and the GAR REST API to enumerate every configured
+package, version and tag, then evaluates the configured rules. **Scheduled runs
+execute tag cleanup.** Manual runs execute by default too; select `dry_run: true`
+in `workflow_dispatch` to preview without sending DELETE requests. Only individual
+tags are deleted; the script never changes repository cleanup policies or deletes
+versions, images or packages.
 
 ## Configuration
 
@@ -38,7 +40,15 @@ Age is measured from the version's GAR `createTime`, not the tag's creation,
 last pull, or last retag time. Missing or invalid version metadata is skipped.
 The configured release keep pattern protects version refs (including prereleases
 and ref-plus-SHA tags), while allowing git-describe build tags to be selected.
-The job only reports candidates; `delete_requests_sent` is always `0`.
+Before each deletion, execution re-reads the version metadata, lists all current
+aliases of the target digest (with pagination), then reads the individual tag's
+current target. It re-evaluates policy, age and keep protection with these fresh
+values. A moved, missing or newly protected tag is skipped. A read or DELETE error
+stops further deletions in that package, records the failure, and fails the run
+after publishing its report; other packages may already be running concurrently.
+A DELETE returning 404 is counted as a concurrent disappearance, not a deletion.
+Saved reports are for inspection only and cannot be supplied as execution input.
+Dry-run sends no DELETE requests; `delete_requests_sent` remains `0`.
 
 ### Repository-specific rules
 
@@ -85,14 +95,14 @@ Nextgen release branches use these nextgen-specific names, not classic
 The `GAR retention inventory` workflow produces a conclusion-first Action
 Summary:
 
-1. a decision and safety block stating how many tags are candidates and that
-   `delete_requests_sent` is `0`;
+1. the mode, initial candidate count, actual deleted/skipped/failed counts in
+   execution mode, inventory errors, and the number of DELETE requests sent;
 2. a decision table separating all scanned tags, tags outside the configured
    include rules, matched tags, candidates and kept tags;
 3. a package table containing only packages with candidates, while packages with
    zero candidates are collapsed below it;
 4. expandable tag-level details showing the first configured set of candidate
-   tags, together with their digest, rule and version creation time.
+   tags, together with their digest, rule, version creation time and action.
 
 The summary explicitly distinguishes **tags** from **versions**. A candidate
 tag is one old, unprotected tag; it is not a version deletion. Multiple tags
@@ -104,33 +114,54 @@ breakdown (`protected_tag`, `protected_digest`, `too_new` and
 `no_matching_policy`) and every candidate detail.
 
 The complete JSON report is also uploaded as the short-lived
-`gar-retention-dry-run-<run_id>` artifact, so a large full scan does not depend
-on the Summary page's rendering limit.
+`gar-retention-<dry-run|execute>-<run_id>` artifact, so a large full scan does not
+depend on the Summary page's rendering limit. Summary and artifact publication
+also run after a scan/execution failure when a report was produced. Version-impact
+counts describe the initial plan, not a post-deletion inventory. Each tag's
+`action` records whether it was deleted, skipped, failed or not attempted.
 
 Execution settings are deliberately outside the policy file. The workflow sets
-`GAR_RETENTION_WORKERS` for request concurrency and
+`GAR_RETENTION_WORKERS` for request concurrency,
+`GAR_RETENTION_EXECUTION_SECONDS` for a shared deletion time budget, and
 `GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS` for the amount of tag detail rendered
 in the Summary. They can also be supplied as `--workers` and
-`--summary-max-tag-details` when running locally.
+`--summary-max-tag-details` when running locally. The time budget can be supplied
+as `--execution-seconds` (default 2400, maximum 3000). The workflow allows 60
+minutes and obtains a one-hour token; it stops starting deletions after 40
+minutes to leave time for the remaining inventory and report publication. Tags
+left over are marked `deferred_execution_deadline`, counted in `deferred_tags`
+(and skipped), and re-inventoried by the next run. This permits a large initial
+backlog to make progress without relying on a hard job timeout.
 
 ## Run locally
 
-With GAR Reader access and Deno 2.8.3:
+With GAR Reader access and the workflow's Deno version:
 
 ```bash
 deno check .github/scripts/gar_retention_inventory.ts
 deno test --allow-read --allow-env=LOG_TOKENS,LOG_STREAM .github/scripts/
 deno run --allow-net --allow-env --allow-read --allow-run=gcloud \
-  .github/scripts/gar_retention_inventory.ts --summary
+  .github/scripts/gar_retention_inventory.ts --dry-run --summary
 ```
 
 Use `--check-config` for offline validation. Use `--render-summary REPORT`
 to render a saved JSON report as GitHub-style Markdown.
 
-The workflow uses the dedicated WIF identity with GAR Reader access only. A
-future execution mode would require a separately approved identity with
-`artifactregistry.tags.delete`; the current workflow has no such permission.
-The implementation must not call version, image, or package deletion APIs.
+Local execution defaults to preview, preserving the configuration's `mode:
+dry_run`. Supply `--execute` explicitly to perform tag deletion; `--dry-run` and
+`--execute` are mutually exclusive. The workflow explicitly selects one mode and
+never relies on the local default.
+
+The workflow keeps the existing WIF provider and service account variable
+`GAR_RETENTION_READER_SERVICE_ACCOUNT` for compatibility. That account needs its
+existing Reader access plus a custom role containing only
+`artifactregistry.tags.delete` on `us/hub`, `us/hub-enterprise` and `us/tidbx`.
+The companion [ee-infra change](https://github.com/PingCAP-QE/ee-infra/pull/226)
+defines this role and the three
+repository bindings. A project owner must create the custom role out of band,
+then the repository grants must be deployed before enabling scheduled execution.
+Missing WIF/account variables fail the workflow instead of silently skipping it.
+No version, image or package delete permission is required or granted.
 
 ## Interaction with Terraform cleanup policies
 
@@ -177,12 +208,12 @@ Important operational limits:
   reviewing those native rules too. Native rules delete versions, not individual
   tags: in `hotfix`, a version sharing both a `release-` alias and a released
   `v...` alias can match the branch-delete rule and lose both aliases.
-- The inventory is not an atomic snapshot. A future tag-delete executor must
-  re-read tag targets, re-list the target digest's aliases, and re-evaluate keep
-  protection, policy and age immediately before deleting; saved dry-run reports
-  must not be executed blindly. Tags can still move between that read and
-  deletion, so mutable candidates need coordination with writers. The present
-  workflow is read-only.
+- The inventory is not an atomic snapshot. Execution re-reads tag targets,
+  re-lists the target digest's aliases, and re-evaluates keep protection, policy
+  and age immediately before deleting. The GAR tag DELETE API has no digest/etag
+  precondition, so a tag or keep alias can still move between that read and
+  deletion. Mutable candidates need coordination with writers; the workflow's
+  shared concurrency lock only serializes retention runs.
 
 Native behavior is documented in Google's [cleanup policy configuration](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy)
 and [cleanup policy overview](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy-overview).

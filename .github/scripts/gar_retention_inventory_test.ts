@@ -1,8 +1,12 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import { parse as parseYaml } from "npm:yaml@2.9.1";
 import {
+  executePackage,
+  executionMode,
+  GAR,
   markdown,
   planPackage,
+  scan,
   scanRepositories,
   validateConfig,
 } from "./gar_retention_inventory.ts";
@@ -2018,4 +2022,350 @@ Deno.test("keep-only policy protects sibling aliases only within its scope", asy
       );
     });
   }
+});
+
+Deno.test("execution mode defaults to preview locally and rejects conflicting flags", () => {
+  assertEquals(executionMode([]), "dry_run");
+  assertEquals(executionMode(["--dry-run"]), "dry_run");
+  assertEquals(executionMode(["--execute"]), "execute");
+  assertThrows(() => executionMode(["--execute", "--dry-run"]), Error);
+});
+
+Deno.test("execution revalidates each candidate before deleting", async (t) => {
+  const cases = [
+    {
+      name: "old unprotected tag",
+      expected: "deleted_tag",
+      requests: 1,
+      deleted: 1,
+    },
+    {
+      name: "target moved",
+      target: digest(2),
+      expected: "skipped_changed_or_missing_tag",
+    },
+    {
+      name: "target missing",
+      target: null,
+      expected: "skipped_changed_or_missing_tag",
+    },
+    {
+      name: "alias missing",
+      missingAlias: true,
+      expected: "skipped_changed_or_missing_tag",
+    },
+    {
+      name: "new protected alias",
+      keep: true,
+      expected: "skipped_revalidation",
+    },
+    { name: "recent metadata", age: 1, expected: "skipped_revalidation" },
+    {
+      name: "missing metadata",
+      missingVersion: true,
+      expected: "skipped_revalidation",
+    },
+    {
+      name: "deleted concurrently",
+      deleteMissing: true,
+      expected: "skipped_missing_at_delete",
+      requests: 1,
+    },
+    {
+      name: "read error",
+      readError: true,
+      expected: "revalidation_failed",
+      failed: 1,
+    },
+    {
+      name: "delete error",
+      deleteError: true,
+      expected: "delete_failed",
+      requests: 1,
+      failed: 1,
+    },
+  ];
+  for (const item of cases) {
+    await t.step(item.name, async () => {
+      const calls: string[] = [];
+      const client = {
+        version: async () => {
+          calls.push("version");
+          if (item.readError) throw new Error("read failed");
+          return item.missingVersion
+            ? null
+            : { createTime: daysAgo(item.age ?? 90) };
+        },
+        tags: async () => {
+          calls.push("aliases");
+          const aliases = new Map(
+            item.missingAlias ? [] : [["build", digest(1)]],
+          );
+          if (item.keep) aliases.set("master", digest(1));
+          return aliases;
+        },
+        tag: async () => {
+          calls.push("target");
+          return "target" in item ? item.target! : digest(1);
+        },
+        deleteTag: async () => {
+          calls.push("DELETE");
+          if (item.deleteError) throw new Error("delete failed");
+          return !item.deleteMissing;
+        },
+      };
+      const report = await executePackage(
+        config,
+        "hub",
+        pkg,
+        client,
+        planPackage(
+          config,
+          "hub",
+          pkg,
+          oldVersions,
+          new Map([["build", digest(1)]]),
+          now,
+        ),
+        () => now,
+      );
+      assertEquals(report.delete_tags[0].action, item.expected);
+      assertEquals(report.delete_requests_sent, item.requests ?? 0);
+      assertEquals(report.deleted_tags, item.deleted ?? 0);
+      assertEquals(report.failed_tags, item.failed ?? 0);
+      if (item.requests) {
+        assertEquals(calls, ["version", "aliases", "target", "DELETE"]);
+      }
+    });
+  }
+});
+
+Deno.test("execution stops a package after an error and rechecks protection for every alias", async (t) => {
+  for (const fail of [false, true]) {
+    await t.step(
+      fail
+        ? "failed DELETE stops subsequent candidates"
+        : "keep alias added between deletions protects remaining tags",
+      async () => {
+        let deletes = 0;
+        const report = await executePackage(
+          config,
+          "hub",
+          pkg,
+          {
+            version: async () => ({ createTime: daysAgo(90) }),
+            tags: async () =>
+              new Map(
+                deletes
+                  ? [["b-build", digest(1)], ["master", digest(1)]]
+                  : [["a-build", digest(1)], ["b-build", digest(1)]],
+              ),
+            tag: async () => digest(1),
+            deleteTag: async () => {
+              deletes++;
+              if (fail) throw new Error("forbidden");
+              return true;
+            },
+          },
+          planPackage(
+            config,
+            "hub",
+            pkg,
+            oldVersions,
+            new Map([["a-build", digest(1)], ["b-build", digest(1)]]),
+            now,
+          ),
+          () => now,
+        );
+        assertEquals(deletes, 1);
+        assertEquals(
+          report.delete_tags.map((item) => item.action),
+          fail
+            ? ["delete_failed", "not_attempted_after_error"]
+            : ["deleted_tag", "skipped_revalidation"],
+        );
+      },
+    );
+  }
+});
+
+// Exercise the real HTTP adapter with synthetic GAR responses; no network permission.
+Deno.test("GAR scan uses only tag DELETE in execution and publishes partial failures", async (t) => {
+  for (const mode of ["dry_run", "execute"] as const) {
+    for (
+      const failure of [
+        "none",
+        "delete",
+        "inventory",
+        "revalidation",
+        "protected_on_next_page",
+        "version_missing",
+        "tag_missing",
+        "delete_missing",
+      ] as const
+    ) {
+      await t.step(`${mode}: ${failure}`, async () => {
+        const savedFetch = globalThis.fetch;
+        const calls: { method: string; url: URL }[] = [];
+        const base =
+          "https://artifactregistry.googleapis.com/v1/projects/example-builds/locations/us/repositories/hub";
+        const packagePath = `${base}/packages/${encodeURIComponent(pkg)}`;
+        const versionName = `${packagePath}/versions/${digest(1)}`;
+        const tagName = `${packagePath}/tags/build`;
+        globalThis.fetch = (input, init) => {
+          const url = new URL(String(input));
+          const method = init?.method ?? "GET";
+          calls.push({ method, url });
+          assertEquals(
+            new Headers(init?.headers).get("Authorization"),
+            "Bearer fixture-token",
+          );
+          let body: unknown;
+          let status = 200;
+          if (method === "DELETE") {
+            assertEquals(url.href, tagName);
+            status = failure === "delete"
+              ? 403
+              : failure === "delete_missing"
+              ? 404
+              : 200;
+            body = {};
+          } else if (url.href === base) {
+            body = { format: "DOCKER", mode: "STANDARD_REPOSITORY" };
+          } else if (url.pathname === new URL(`${base}/packages`).pathname) {
+            body = { packages: [{ name: packagePath }] };
+            if (failure === "inventory") status = 503;
+          } else if (
+            url.pathname === new URL(`${packagePath}/versions`).pathname
+          ) {
+            body = {
+              versions: [{
+                name: versionName,
+                createTime: "2020-01-01T00:00:00Z",
+              }],
+            };
+          } else if (url.pathname === new URL(`${packagePath}/tags`).pathname) {
+            const filter = url.searchParams.get("filter");
+            if (filter) {
+              assertEquals(filter, `version="${versionName.split("/v1/")[1]}"`);
+            }
+            body = filter && failure === "protected_on_next_page"
+              ? url.searchParams.get("pageToken") === "second"
+                ? {
+                  tags: [{
+                    name: `${packagePath}/tags/master`,
+                    version: versionName,
+                  }],
+                }
+                : {
+                  tags: [{ name: tagName, version: versionName }],
+                  nextPageToken: "second",
+                }
+              : { tags: [{ name: tagName, version: versionName }] };
+          } else if (
+            decodeURIComponent(url.pathname) ===
+              decodeURIComponent(new URL(versionName).pathname)
+          ) {
+            body = { createTime: "2020-01-01T00:00:00Z" };
+            if (failure === "revalidation") status = 503;
+            if (failure === "version_missing") status = 404;
+          } else if (url.href === tagName) {
+            body = { name: tagName, version: versionName };
+            if (failure === "tag_missing") status = 404;
+          } else throw new Error(`Unexpected request: ${url}`);
+          return Promise.resolve(
+            new Response(JSON.stringify(body), { status }),
+          );
+        };
+        try {
+          const report = await scan(
+            config,
+            { workers: 1, summaryMaxTagDetails: 1000 },
+            mode,
+            "fixture-token",
+          );
+          const totals = report.totals as Record<string, number>;
+          const shouldDelete = mode === "execute" &&
+            (failure === "none" || failure === "delete" ||
+              failure === "delete_missing");
+          assertEquals(
+            calls.filter((call) => call.method === "DELETE").length,
+            shouldDelete ? 1 : 0,
+          );
+          assertEquals(totals.delete_requests_sent, shouldDelete ? 1 : 0);
+          assertEquals(
+            totals.deleted_tags,
+            mode === "execute" && failure === "none" ? 1 : 0,
+          );
+          assertEquals(
+            totals.failed_tags,
+            mode === "execute" &&
+              (failure === "delete" || failure === "revalidation")
+              ? 1
+              : 0,
+          );
+          assertEquals(
+            (report.errors as string[]).length,
+            failure === "inventory" ? 1 : 0,
+          );
+          const output = markdown(report);
+          assertEquals(
+            output.includes(
+              mode === "execute"
+                ? "GAR tag cleanup execution"
+                : "GAR tag cleanup dry-run",
+            ),
+            true,
+          );
+          if (mode === "execute") {
+            assertEquals(output.includes("no tags were deleted"), false);
+          }
+        } finally {
+          globalThis.fetch = savedFetch;
+        }
+      });
+    }
+  }
+});
+
+Deno.test("GAR refuses to delete tags outside discovered packages", async () => {
+  const client = new GAR(config, "fixture-token", "hub");
+  let failed = false;
+  try {
+    await client.deleteTag("not-discovered", "build");
+  } catch {
+    failed = true;
+  }
+  assertEquals(failed, true);
+});
+
+Deno.test("execution time budget defers remaining tags without DELETE requests", async () => {
+  const unexpected = () => {
+    throw new Error("no GAR call is expected after the deadline");
+  };
+  const report = await executePackage(
+    config,
+    "hub",
+    pkg,
+    {
+      version: unexpected,
+      tags: unexpected,
+      tag: unexpected,
+      deleteTag: unexpected,
+    },
+    planPackage(
+      config,
+      "hub",
+      pkg,
+      oldVersions,
+      new Map([["build", digest(1)]]),
+      now,
+    ),
+    () => now,
+    now,
+  );
+  assertEquals(report.delete_tags[0].action, "deferred_execution_deadline");
+  assertEquals(report.delete_requests_sent, 0);
+  assertEquals(report.deferred_tags, 1);
+  assertEquals(report.failed_tags, 0);
 });

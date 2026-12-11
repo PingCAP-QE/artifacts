@@ -2,6 +2,12 @@ name: GAR retention inventory
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview tag cleanup without deleting tags'
+        type: boolean
+        required: true
+        default: false
   schedule:
     - cron: '17 3 * * 1'
   pull_request:
@@ -32,11 +38,13 @@ jobs:
           deno check .github/scripts/gar_retention_inventory.ts
           deno test --allow-read --allow-env=LOG_TOKENS,LOG_STREAM .github/scripts/
           deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts --check-config
-      - name: Explain missing live inventory authentication
+      - name: Require live retention authentication
         if: >-
           github.event_name != 'pull_request' &&
           (vars.GAR_RETENTION_WIF_PROVIDER == '' || vars.GAR_RETENTION_READER_SERVICE_ACCOUNT == '')
-        run: echo 'Live GAR inventory skipped. Configure the dedicated read-only WIF provider and service account.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo 'GAR retention requires GAR_RETENTION_WIF_PROVIDER and GAR_RETENTION_READER_SERVICE_ACCOUNT.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
   inventory:
     needs: test
@@ -47,7 +55,7 @@ jobs:
       vars.GAR_RETENTION_WIF_PROVIDER != '' &&
       vars.GAR_RETENTION_READER_SERVICE_ACCOUNT != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     concurrency:
       # Keep the lock key shared with runs started before the workflow rename.
       group: gar-retention-preview
@@ -62,32 +70,45 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
         with:
           deno-version: v2.9.9
-      - name: Obtain a short-lived read-only GAR token
+      - name: Obtain a short-lived GAR token
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GAR_RETENTION_WIF_PROVIDER }}
           service_account: ${{ vars.GAR_RETENTION_READER_SERVICE_ACCOUNT }}
           token_format: access_token
-          access_token_lifetime: 900s
+          access_token_lifetime: 3600s
           create_credentials_file: false
           export_environment_variables: false
-      - name: Run the tag-cleanup dry-run and publish aggregate results
+      - name: Run tag cleanup
         shell: bash
         env:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           GAR_RETENTION_WORKERS: 12
+          GAR_RETENTION_EXECUTION_SECONDS: 2400
           GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS: 1000
+          GAR_RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
+          set -euo pipefail
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
+          mode=--execute
+          if [[ "$GAR_RETENTION_DRY_RUN" == 'true' ]]; then
+            mode=--dry-run
+          fi
           deno run --allow-net --allow-env --allow-read .github/scripts/gar_retention_inventory.ts \
-            --summary > "$RUNNER_TEMP/gar-retention-dry-run.json"
-          deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts \
-            --render-summary "$RUNNER_TEMP/gar-retention-dry-run.json" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload full dry-run report
+            "$mode" --summary > "$RUNNER_TEMP/gar-retention-report.json"
+      - name: Publish aggregate results
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
+        run: |
+          if [[ -s "$RUNNER_TEMP/gar-retention-report.json" ]]; then
+            deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts \
+              --render-summary "$RUNNER_TEMP/gar-retention-report.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload full retention report
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gar-retention-dry-run-${{ github.run_id }}
-          path: ${{ runner.temp }}/gar-retention-dry-run.json
+          name: gar-retention-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry-run' || 'execute' }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/gar-retention-report.json
           if-no-files-found: error
           retention-days: 14
