@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
         with:
-          deno-version: v2.8.3
+          deno-version: v2.9.9
       - name: Verify configuration and synthetic fixtures
         run: |
           deno check .github/scripts/gar_retention_inventory.ts
@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
         with:
-          deno-version: v2.8.3
+          deno-version: v2.9.9
       - name: Obtain a short-lived read-only GAR token
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
