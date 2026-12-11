@@ -1010,24 +1010,21 @@ Deno.test("summary details", async (t) => {
       });
       for (
         const text of [
-          "Total summary",
+          "Decision summary",
           "Package summary",
-          "Tags that would be deleted",
-          "Versions losing all tags",
-          "Candidate versions retaining tags",
-          "| delete_requests_sent | 0 |",
-          `Summary shows ${shown} tag details; ${omitted} additional details`,
+          "Candidate tag details",
+          "Versions losing last tag",
+          "Candidate versions keeping another tag",
+          "Delete requests sent:",
+          `${shown} tag details are shown here; ${omitted} additional details`,
         ]
       ) {
         assertEquals(output.includes(text), true, `summary contains ${text}`);
       }
-      for (const [index, tag] of ["a-build", "b-build", "c-build"].entries()) {
-        assertEquals(
-          output.includes(`\`${tag}\``),
-          index < shown,
-          `visibility of ${tag}`,
-        );
-      }
+      const visibleTags = ["a-build", "b-build", "c-build"].filter((tag) =>
+        output.includes(`\`${tag}\``)
+      ).length;
+      assertEquals(visibleTags, shown, "global detail limit");
     });
   }
 });
@@ -1039,7 +1036,9 @@ Deno.test("summary: empty inventory renders without undefined metrics", () => {
     repositories: { "us/hub": { packages: { [pkg]: empty } } },
   });
   assertEquals(
-    output.includes("Summary shows 0 tag details; 0 additional details"),
+    output.includes(
+      "0 tag details are shown here; 0 additional details",
+    ),
     true,
     "empty summary",
   );

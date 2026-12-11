@@ -82,20 +82,26 @@ Nextgen release branches use these nextgen-specific names, not classic
 
 ## Action report
 
-The `GAR retention inventory` workflow produces three report sections in the
-Action Summary:
+The `GAR retention inventory` workflow produces a conclusion-first Action
+Summary:
 
-1. total counts for repositories, packages, versions and tags;
-2. one row per package with matched, candidate and kept tag counts, plus counts
-   of candidate versions losing all tags or retaining other aliases;
-3. expandable tag-level details showing the first configured set of tags that
-   would be deleted, together with its digest, rule and version creation time;
-   the complete detail set is in the artifact.
+1. a decision and safety block stating how many tags are candidates and that
+   `delete_requests_sent` is `0`;
+2. a decision table separating all scanned tags, tags outside the configured
+   include rules, matched tags, candidates and kept tags;
+3. a package table containing only packages with candidates, while packages with
+   zero candidates are collapsed below it;
+4. expandable tag-level details showing the first configured set of candidate
+   tags, together with their digest, rule and version creation time.
 
-Kept counts cover tags selected by an include pattern. Skip reasons distinguish
-direct keep matches (`protected_tag`) from aliases preserved by another tag on
-their digest (`protected_digest`). Tags outside includes are counted separately
-as `no_matching_policy`, but can still protect their digest through keep patterns.
+The summary explicitly distinguishes **tags** from **versions**. A candidate
+tag is one old, unprotected tag; it is not a version deletion. Multiple tags
+can point to one version. `versions_losing_all_tags` counts candidate versions
+whose every current tag is a candidate, while
+`candidate_versions_retaining_tags` counts candidate versions that still have
+at least one other tag. The full JSON artifact retains the raw skip-reason
+breakdown (`protected_tag`, `protected_digest`, `too_new` and
+`no_matching_policy`) and every candidate detail.
 
 The complete JSON report is also uploaded as the short-lived
 `gar-retention-dry-run-<run_id>` artifact, so a large full scan does not depend
