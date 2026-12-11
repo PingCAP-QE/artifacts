@@ -85,6 +85,7 @@ jobs:
         env:
           GAR_RETENTION_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           GAR_RETENTION_WORKERS: 12
+          GAR_RETENTION_DELETE_WORKERS: 32
           GAR_RETENTION_EXECUTION_SECONDS: 2400
           GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS: 1000
           GAR_RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}

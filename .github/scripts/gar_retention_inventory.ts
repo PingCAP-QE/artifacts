@@ -18,7 +18,7 @@ type Config = {
   policies: Policy[];
 };
 type Mode = "dry_run" | "execute";
-type RuntimeOptions = { workers: number; summaryMaxTagDetails: number; executionSeconds?: number };
+type RuntimeOptions = { workers: number; summaryMaxTagDetails: number; executionSeconds?: number; deleteWorkers?: number };
 type Version = { createTime?: string; metadata?: { buildTime?: string } };
 type CompiledPolicy = { package: RegExp[]; include: RegExp[]; keep: RegExp[] };
 
@@ -76,7 +76,9 @@ function runtimeOptions(args: string[]): RuntimeOptions {
   requireValue(Number.isInteger(summaryMaxTagDetails) && summaryMaxTagDetails >= 100 && summaryMaxTagDetails <= 10000, "invalid summary tag detail limit");
   const executionSeconds = Number(value("--execution-seconds", "GAR_RETENTION_EXECUTION_SECONDS", "2400"));
   requireValue(Number.isInteger(executionSeconds) && executionSeconds >= 1 && executionSeconds <= 3000, "invalid execution time budget");
-  return { workers, summaryMaxTagDetails, executionSeconds };
+  const deleteWorkers = Number(value("--delete-workers", "GAR_RETENTION_DELETE_WORKERS", "32"));
+  requireValue(Number.isInteger(deleteWorkers) && deleteWorkers >= 1 && deleteWorkers <= 64, "invalid delete worker count");
+  return { workers, summaryMaxTagDetails, executionSeconds, deleteWorkers };
 }
 
 function parseTime(value: unknown): Date | null {
@@ -270,47 +272,87 @@ type PackageReport = ReturnType<typeof planPackage> & {
 };
 type ExecutionClient = Pick<GAR, "version" | "tags" | "tag" | "deleteTag">;
 
-async function executePackage(config: Config, repository: string, packageName: string, client: ExecutionClient, report: PackageReport, now = () => Date.now(), deadline = Infinity) {
-  report.delete_requests_sent = 0;
-  report.deleted_tags = 0;
-  report.failed_tags = 0;
-  report.skipped_execution_tags = 0;
-  report.deferred_tags = 0;
-  let stopped = false;
-  for (const item of report.delete_tags) {
-    if (stopped) { item.action = "not_attempted_after_error"; report.skipped_execution_tags++; continue; }
-    if (now() >= deadline) { item.action = "deferred_execution_deadline"; report.skipped_execution_tags++; report.deferred_tags++; continue; }
-    try {
-      // Fresh version metadata and all aliases on this digest; never execute a saved plan.
-      const version = await client.version(packageName, item.version);
-      const aliases = await client.tags(packageName, item.version);
-      const target = await client.tag(packageName, item.tag);
-      if (target !== item.version || aliases.get(item.tag) !== item.version) {
-        item.action = "skipped_changed_or_missing_tag"; report.skipped_execution_tags++; continue;
+type ExecutionPlan = { repository: string; packageName: string; client: ExecutionClient; report: PackageReport };
+
+async function executePlans(config: Config, plans: ExecutionPlan[], workers: number, now = () => Date.now(), deadline = Infinity) {
+  requireValue(Number.isInteger(workers) && workers >= 1 && workers <= 64, "invalid delete worker count");
+  const states = plans.map(({ report, ...plan }) => ({
+    ...plan,
+    report: Object.assign(report, { delete_requests_sent: 0, deleted_tags: 0, failed_tags: 0, skipped_execution_tags: 0, deferred_tags: 0 }),
+    next: 0, stopped: false,
+  })).filter(({ report }) => report.delete_tags.length > 0);
+  // Round-robin selection gives every package progress without creating a promise
+  // per tag or multiplying execution concurrency by repository/package counts.
+  let cursor = 0;
+  const take = () => {
+    for (let i = 0; i < states.length; i++) {
+      const state = states[cursor];
+      cursor = (cursor + 1) % states.length;
+      if (state.next < state.report.delete_tags.length) return { state, item: state.report.delete_tags[state.next++] };
+    }
+    return null;
+  };
+  async function worker() {
+    for (let task = take(); task; task = take()) {
+      const { state, item } = task;
+      const { report, client, repository, packageName } = state;
+      const stop = () => {
+        const action = state.stopped ? "not_attempted_after_error" : now() >= deadline ? "deferred_execution_deadline" : null;
+        if (!action) return false;
+        item.action = action;
+        report.skipped_execution_tags++;
+        if (action === "deferred_execution_deadline") report.deferred_tags++;
+        return true;
+      };
+      if (stop()) continue;
+      try {
+        // Independent fresh reads overlap. Wait for both even on failure, so an
+        // abandoned request cannot outlive its worker or escape the concurrency cap.
+        const [versionRead, aliasRead] = await Promise.allSettled([
+          client.version(packageName, item.version), client.tags(packageName, item.version),
+        ]);
+        if (versionRead.status === "rejected") throw versionRead.reason;
+        if (aliasRead.status === "rejected") throw aliasRead.reason;
+        if (stop()) continue;
+        const version = versionRead.value;
+        const aliases = aliasRead.value;
+        // Keep this final target read after the other reads, immediately before
+        // policy evaluation and DELETE. No cached aliases or saved plan is trusted.
+        const target = await client.tag(packageName, item.tag);
+        if (target !== item.version || aliases.get(item.tag) !== item.version) {
+          item.action = "skipped_changed_or_missing_tag"; report.skipped_execution_tags++; continue;
+        }
+        const fresh = planPackage(config, repository, packageName, new Map(version ? [[item.version, version]] : []), aliases, now());
+        if (!fresh.delete_tags.some((candidate) => candidate.tag === item.tag && candidate.version === item.version)) {
+          item.action = "skipped_revalidation"; report.skipped_execution_tags++; continue;
+        }
+        // Another worker may have failed this package while these reads ran.
+        if (stop()) continue;
+        item.action = "delete_failed";
+        report.delete_requests_sent++;
+        if (await client.deleteTag(packageName, item.tag)) { item.action = "deleted_tag"; report.deleted_tags++; }
+        else { item.action = "skipped_missing_at_delete"; report.skipped_execution_tags++; }
+      } catch (error) {
+        item.action = item.action === "delete_failed" ? "delete_failed" : "revalidation_failed";
+        item.error = failureReason(error);
+        report.failed_tags++;
+        state.stopped = true;
       }
-      const fresh = planPackage(config, repository, packageName, new Map(version ? [[item.version, version]] : []), aliases, now());
-      if (!fresh.delete_tags.some((candidate) => candidate.tag === item.tag && candidate.version === item.version)) {
-        item.action = "skipped_revalidation"; report.skipped_execution_tags++; continue;
-      }
-      if (now() >= deadline) { item.action = "deferred_execution_deadline"; report.skipped_execution_tags++; report.deferred_tags++; continue; }
-      item.action = "delete_failed";
-      report.delete_requests_sent++;
-      if (await client.deleteTag(packageName, item.tag)) { item.action = "deleted_tag"; report.deleted_tags++; }
-      else { item.action = "skipped_missing_at_delete"; report.skipped_execution_tags++; }
-    } catch (error) {
-      // Avoid exposing tokens or raw API bodies; fail the run after publishing the report.
-      item.action = item.action === "delete_failed" ? "delete_failed" : "revalidation_failed";
-      item.error = failureReason(error);
-      report.failed_tags++;
-      stopped = true;
     }
   }
+  await Promise.all(Array.from({ length: Math.min(workers, states.reduce((sum, state) => sum + state.report.delete_tags.length, 0)) }, worker));
+}
+
+async function executePackage(config: Config, repository: string, packageName: string, client: ExecutionClient, report: PackageReport, now = () => Date.now(), deadline = Infinity) {
+  await executePlans(config, [{ repository, packageName, client, report }], 1, now, deadline);
   return report;
 }
 
 async function scan(config: Config, runtime: RuntimeOptions, mode: Mode = "dry_run", accessToken = ""): Promise<Record<string, unknown>> {
   accessToken ||= await token();
+  const started = performance.now();
   const deadline = Date.now() + (runtime.executionSeconds ?? 2400) * 1000;
+  const plans: ExecutionPlan[] = [];
   const repositoryNames = scanRepositories(config);
   const repositories: Record<string, unknown> = {};
   const errors: string[] = [];
@@ -325,17 +367,21 @@ async function scan(config: Config, runtime: RuntimeOptions, mode: Mode = "dry_r
         try {
           const report = planPackage(config, repo, packageName, await client.versions(packageName), await client.tags(packageName));
           packageReports[packageName] = report;
-          if (mode === "execute") await executePackage(config, repo, packageName, client, report, () => Date.now(), deadline);
+          if (mode === "execute") plans.push({ repository: repo, packageName, client, report });
         } catch (error) { errors.push(`Inventory failed for ${key}/${packageName}: ${failureReason(error)}`); }
       });
     } catch (error) { errors.push(`Inventory failed for ${key}: ${failureReason(error)}`); }
   });
+  const inventorySeconds = (performance.now() - started) / 1000;
+  if (mode === "execute") await executePlans(config, plans, runtime.deleteWorkers ?? 32, () => Date.now(), deadline);
+  const executionSeconds = Math.max(0, (performance.now() - started) / 1000 - inventorySeconds);
   const packageRows = Object.values(repositories).flatMap((repo) => Object.values((repo as { packages: Record<string, Record<string, unknown>> }).packages));
   const fields = ["versions", "tags", "matched_tags", "candidate_tags", "kept_tags", "versions_losing_all_tags", "candidate_versions_retaining_tags", "delete_requests_sent", "deleted_tags", "failed_tags", "skipped_execution_tags", "deferred_tags"];
   const totals = Object.fromEntries(fields.map((field) => [field, packageRows.reduce((sum, row) => sum + Number(row[field] ?? 0), 0)]));
   return {
     mode, observed_at: new Date().toISOString(), summary_max_tag_details: runtime.summaryMaxTagDetails,
     totals: { repositories: repositoryNames.length, packages: packageRows.length, ...totals }, repositories, errors,
+    performance: { inventory_seconds: inventorySeconds, execution_seconds: executionSeconds, delete_workers: mode === "execute" ? runtime.deleteWorkers ?? 32 : 0, deleted_tags_per_second: executionSeconds > 0 ? totals.deleted_tags / executionSeconds : 0 },
     limitations: ["full_tag_metadata_scan", mode === "execute" ? "tag_only_execution" : "tag_only_dry_run", "no_reclaimable_bytes_estimate", "age_based_on_version_create_time", "non_atomic_inventory"],
   };
 }
@@ -360,6 +406,7 @@ function markdown(report: Record<string, unknown>): string {
     "",
     execute ? `**Decision:** ${number(totals.deleted_tags)} tags deleted from ${candidateTags} initial candidates; ${number(totals.skipped_execution_tags)} skipped, ${number(totals.failed_tags)} failed.` : `**Decision:** ${candidateTags} tags are candidates for removal; no tags were deleted.`,
     `**Delete requests sent:** ${number(totals.delete_requests_sent)}${execute ? "." : " (must remain 0 in dry-run mode)."}`,
+    ...(execute && report.performance ? [`**Execution performance:** ${Number((report.performance as Record<string, unknown>).deleted_tags_per_second).toFixed(1)} tags/s with ${(report.performance as Record<string, unknown>).delete_workers} global delete workers.`] : []),
     ...(execute ? [`**Deferred to a later run:** ${number(totals.deferred_tags)} tags reached the execution time budget (included in skipped).`] : []),
     `**Inventory errors:** ${(report.errors as string[] | undefined)?.length ?? 0}.`,
     `**Scope:** ${number(totals.repositories)} repositories, ${number(totals.packages)} packages, ${number(totals.versions)} versions and ${scannedTags} tags.`,
@@ -435,4 +482,4 @@ async function main() {
 
 if (import.meta.main) main().catch((error) => { console.error(error instanceof Error ? error.message : "GAR retention failed"); Deno.exit(2); });
 
-export { GAR, executePackage, executionMode, markdown, planPackage, scan, scanRepositories, validateConfig };
+export { GAR, executePackage, executePlans, executionMode, markdown, planPackage, runtimeOptions, scan, scanRepositories, validateConfig };
