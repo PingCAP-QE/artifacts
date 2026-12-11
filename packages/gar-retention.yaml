@@ -17,7 +17,7 @@ policies:
       - '^(main|master|release-[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?)(?:-(?:enterprise|failpoint))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$' # floating branch tags
       # Protect release refs, including prereleases and ref-plus-SHA tags, but not git-describe builds.
       - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
-    older_than_days: 360
+    older_than_days: 30
 
   - name: tidbx-nextgen-builds
     repositories:
@@ -34,7 +34,7 @@ policies:
       # Keep YYYYMM, YYYYMMDD, and X.Y.Z-YYYYMMDD branch refs; dates resemble SHAs.
       - '^release-(?:nextgen|next-gen)(?:-(?:[0-9]{6}|[0-9]{8}|[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}))?(?:-(?:nextgen|next-gen))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
       - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
-    older_than_days: 360
+    older_than_days: 30
 
   - name: tidbx-tiproxy-builds
     repositories:
@@ -49,4 +49,4 @@ policies:
       - '^(?:main|master)(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
       - '^release-(?:nextgen|next-gen)(?:-(?:[0-9]{6}|[0-9]{8}|[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}))?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
       - '^v[0-9]+\.[0-9]+\.[0-9]+(?!.*-[0-9]+-g[0-9a-f]+(?:-|_|$))(?:[-+][0-9a-z.+-]+)?(?:_(?:linux|darwin)_(?:amd64|arm64))?$'
-    older_than_days: 360
+    older_than_days: 30

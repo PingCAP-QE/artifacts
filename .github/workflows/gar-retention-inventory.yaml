@@ -85,7 +85,7 @@ jobs:
           deno run --allow-read --allow-env .github/scripts/gar_retention_inventory.ts \
             --render-summary "$RUNNER_TEMP/gar-retention-dry-run.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload full dry-run report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gar-retention-dry-run-${{ github.run_id }}
           path: ${{ runner.temp }}/gar-retention-dry-run.json
