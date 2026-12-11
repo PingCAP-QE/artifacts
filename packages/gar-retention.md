@@ -156,10 +156,11 @@ The workflow keeps the existing WIF provider and service account variable
 `GAR_RETENTION_READER_SERVICE_ACCOUNT` for compatibility. That account needs its
 existing Reader access plus a custom role containing only
 `artifactregistry.tags.delete` on `us/hub`, `us/hub-enterprise` and `us/tidbx`.
-The companion [ee-infra change](https://github.com/PingCAP-QE/ee-infra/pull/226)
-defines this role and the three
-repository bindings. A project owner must create the custom role out of band,
-then the repository grants must be deployed before enabling scheduled execution.
+The role was created with `gcloud` and granted to this account on all three
+repositories on 2026-12-11. The companion
+[ee-infra change](https://github.com/PingCAP-QE/ee-infra/pull/226) retains those
+repository memberships in Terraform and documents the inline `gcloud` commands.
+The custom role is managed out of band; no role-definition YAML file is needed.
 Missing WIF/account variables fail the workflow instead of silently skipping it.
 No version, image or package delete permission is required or granted.
 
