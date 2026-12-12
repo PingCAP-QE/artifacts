@@ -40,12 +40,18 @@ Age is measured from the version's GAR `createTime`, not the tag's creation,
 last pull, or last retag time. Missing or invalid version metadata is skipped.
 The configured release keep pattern protects version refs (including prereleases
 and ref-plus-SHA tags), while allowing git-describe build tags to be selected.
-Before each deletion, execution re-reads the version metadata, lists all current
-aliases of the target digest (with pagination), then reads the individual tag's
-current target. It re-evaluates policy, age and keep protection with these fresh
-values. A moved, missing or newly protected tag is skipped. A read or DELETE error
-stops further deletions in that package, records the failure, and fails the run
-after publishing its report; other packages may already be running concurrently.
+Before deleting, the job completes inventory for all packages, then dispatches
+candidates through a global worker pool in round-robin package order. Large
+packages can use multiple workers and smaller packages do not wait for an entire
+large package to finish. Before each deletion, a worker reads fresh version
+metadata and all current aliases of the target digest (with pagination) in
+parallel, waits for both, then reads the individual tag's current target. It
+re-evaluates policy, age and keep protection with these fresh values. A moved,
+missing or newly protected tag is skipped. A read or DELETE error
+stops starting further deletions in that package, records the failure, and fails
+the run after publishing its report. Workers recheck the package failure flag
+before the final target read and before DELETE; already-issued DELETE requests
+may still complete. Other packages continue independently.
 A DELETE returning 404 is counted as a concurrent disappearance, not a deletion.
 Saved reports are for inspection only and cannot be supplied as execution input.
 Dry-run sends no DELETE requests; `delete_requests_sent` remains `0`.
@@ -121,17 +127,43 @@ counts describe the initial plan, not a post-deletion inventory. Each tag's
 `action` records whether it was deleted, skipped, failed or not attempted.
 
 Execution settings are deliberately outside the policy file. The workflow sets
-`GAR_RETENTION_WORKERS` for request concurrency,
+`GAR_RETENTION_WORKERS` for package inventory concurrency per repository,
+`GAR_RETENTION_DELETE_WORKERS` for global tag deletion concurrency,
 `GAR_RETENTION_EXECUTION_SECONDS` for a shared deletion time budget, and
 `GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS` for the amount of tag detail rendered
-in the Summary. They can also be supplied as `--workers` and
-`--summary-max-tag-details` when running locally. The time budget can be supplied
+in the Summary. The corresponding local flags are `--workers`, `--delete-workers`
+and `--summary-max-tag-details`. Deletion defaults to 32 workers, accepts 1–64,
+and is shared across all repositories/packages. Each worker issues at most two
+simultaneous requests during the independent preflight reads, then reads the
+tag target and sends DELETE sequentially. Thus execution has at most twice the
+configured worker count in flight, rather than multiplying concurrency by the
+number of repositories or packages. The JSON report records inventory/execution
+seconds, deletion workers and successful deletions per second; the Action Summary
+also shows the throughput. The time budget can be supplied
 as `--execution-seconds` (default 2400, maximum 3000). The workflow allows 60
 minutes and obtains a one-hour token; it stops starting deletions after 40
-minutes to leave time for the remaining inventory and report publication. Tags
+minutes to leave time for report generation and publication. Tags
 left over are marked `deferred_execution_deadline`, counted in `deferred_tags`
 (and skipped), and re-inventoried by the next run. This permits a large initial
 backlog to make progress without relying on a hard job timeout.
+
+### Offline performance comparison
+
+The fixture benchmark simulates 2 ms network latency per request for balanced
+and uneven package sizes. It sends the same number of mocked HTTP requests and
+checks successful deletion counts in both implementations, reporting the median
+of three runs. It requires no network permission and performs no live deletes:
+
+```bash
+git show BASE:.github/scripts/gar_retention_inventory.ts > /tmp/gar-retention-baseline.ts
+deno run --allow-read .github/scripts/gar_retention_inventory_bench.ts \
+  /tmp/gar-retention-baseline.ts
+```
+
+Replace `BASE` with the revision to compare. These simulated results demonstrate
+concurrency and tail-latency behavior, not a promised production speedup. Actual
+throughput depends on GAR latency, quotas and the remaining package distribution;
+use the recorded performance metrics to tune the worker count.
 
 ## Run locally
 

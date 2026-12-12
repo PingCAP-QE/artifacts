@@ -1,11 +1,17 @@
-import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import {
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "jsr:@std/assert@1.0.19";
 import { parse as parseYaml } from "npm:yaml@2.9.1";
 import {
   executePackage,
+  executePlans,
   executionMode,
   GAR,
   markdown,
   planPackage,
+  runtimeOptions,
   scan,
   scanRepositories,
   validateConfig,
@@ -2368,4 +2374,402 @@ Deno.test("execution time budget defers remaining tags without DELETE requests",
   assertEquals(report.delete_requests_sent, 0);
   assertEquals(report.deferred_tags, 1);
   assertEquals(report.failed_tags, 0);
+});
+
+Deno.test("delete worker configuration is bounded independently of inventory workers", () => {
+  const args = [
+    "--workers",
+    "1",
+    "--summary-max-tag-details",
+    "100",
+    "--execution-seconds",
+    "1",
+  ];
+  for (const value of ["1", "32", "64"]) {
+    assertEquals(
+      runtimeOptions([...args, "--delete-workers", value]).deleteWorkers,
+      Number(value),
+    );
+  }
+  for (const value of ["0", "65", "1.5", "NaN"]) {
+    assertThrows(
+      () => runtimeOptions([...args, "--delete-workers", value]),
+      Error,
+      "invalid delete worker count",
+    );
+  }
+});
+
+Deno.test("version and alias reads overlap but the target read waits for both", async () => {
+  const versionGate = Promise.withResolvers<void>();
+  const aliasesGate = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const execution = executePackage(
+    config,
+    "hub",
+    pkg,
+    {
+      version: async () => {
+        calls.push("version");
+        await versionGate.promise;
+        return { createTime: daysAgo(90) };
+      },
+      tags: async () => {
+        calls.push("aliases");
+        await aliasesGate.promise;
+        return new Map([["build", digest(1)]]);
+      },
+      tag: async () => {
+        calls.push("target");
+        return digest(1);
+      },
+      deleteTag: async () => {
+        calls.push("DELETE");
+        return true;
+      },
+    },
+    planPackage(
+      config,
+      "hub",
+      pkg,
+      oldVersions,
+      new Map([["build", digest(1)]]),
+      now,
+    ),
+    () => now,
+  );
+  assertEquals(calls, ["version", "aliases"]);
+  aliasesGate.resolve();
+  await Promise.resolve();
+  assertEquals(calls, ["version", "aliases"]);
+  versionGate.resolve();
+  await execution;
+  assertEquals(calls, ["version", "aliases", "target", "DELETE"]);
+});
+
+const parallelConfig = {
+  ...config,
+  policies: [{
+    ...policy,
+    repositories: ["hub", "tidbx"],
+    package_patterns: ["^.*$"],
+  }],
+};
+const parallelReport = (
+  repository: string,
+  packageName: string,
+  count: number,
+) =>
+  planPackage(
+    parallelConfig,
+    repository,
+    packageName,
+    oldVersions,
+    new Map(
+      Array.from(
+        { length: count },
+        (_, index) => [`build-${index.toString().padStart(3, "0")}`, digest(1)],
+      ),
+    ),
+    now,
+  );
+
+Deno.test("one global worker pool shares capacity fairly across packages and repositories", async () => {
+  const gate = Promise.withResolvers<void>();
+  const started: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const plans = [["hub", "large", 20], ["hub", "small", 2], [
+    "tidbx",
+    "other",
+    6,
+  ]].map(([repo, name, size]) => {
+    const repository = String(repo);
+    const packageName = String(name);
+    const report = parallelReport(repository, packageName, Number(size));
+    return {
+      repository,
+      packageName,
+      report,
+      client: {
+        version: async () => {
+          started.push(`${repository}/${packageName}`);
+          active++;
+          peak = Math.max(peak, active);
+          await gate.promise;
+          return { createTime: daysAgo(90) };
+        },
+        tags: async () =>
+          new Map(report.delete_tags.map((item) => [item.tag, item.version])),
+        tag: async () => digest(1),
+        deleteTag: async () => {
+          active--;
+          return true;
+        },
+      },
+    };
+  });
+  const execution = executePlans(parallelConfig, plans, 4, () => now);
+  assertEquals(started, ["hub/large", "hub/small", "tidbx/other", "hub/large"]);
+  assertEquals(active, 4);
+  gate.resolve();
+  await execution;
+  assertEquals(peak, 4);
+  assertEquals(active, 0);
+  for (const plan of plans) {
+    assertEquals(
+      plan.report.delete_tags.every((item) => item.action === "deleted_tag"),
+      true,
+    );
+  }
+  for (const workers of [0, 65]) {
+    await assertRejects(
+      () => executePlans(parallelConfig, [], workers),
+      Error,
+      "invalid delete worker count",
+    );
+  }
+  await executePlans(parallelConfig, [], 4);
+});
+
+Deno.test("a package error prevents another worker from deleting after its final read", async () => {
+  const targetGate = Promise.withResolvers<string>();
+  const failureStarted = Promise.withResolvers<void>();
+  const failed = parallelReport("hub", "failed", 6);
+  const healthy = parallelReport("tidbx", "healthy", 3);
+  const deleted: string[] = [];
+  const client = {
+    version: async () => ({ createTime: daysAgo(90) }),
+    tags: async (name: string) =>
+      new Map(
+        (name === "failed" ? failed : healthy).delete_tags.map((
+          item,
+        ) => [item.tag, item.version]),
+      ),
+    tag: async (name: string, tag: string) =>
+      name === "failed" && tag === "build-001"
+        ? await targetGate.promise
+        : digest(1),
+    deleteTag: async (name: string, tag: string) => {
+      deleted.push(`${name}/${tag}`);
+      if (name === "failed") {
+        failureStarted.resolve();
+        throw new Error("forbidden");
+      }
+      return true;
+    },
+  };
+  const execution = executePlans(
+    parallelConfig,
+    [
+      { repository: "hub", packageName: "failed", report: failed, client },
+      { repository: "tidbx", packageName: "healthy", report: healthy, client },
+    ],
+    3,
+    () => now,
+  );
+  await failureStarted.promise;
+  targetGate.resolve(digest(1));
+  await execution;
+  assertEquals(deleted.filter((tag) => tag.startsWith("failed/")), [
+    "failed/build-000",
+  ]);
+  assertEquals(failed.delete_tags.map((item) => item.action), [
+    "delete_failed",
+    ...Array(5).fill("not_attempted_after_error"),
+  ]);
+  assertEquals(
+    healthy.delete_tags.every((item) => item.action === "deleted_tag"),
+    true,
+  );
+});
+
+Deno.test("a failed parallel read waits for its sibling before the worker is reused", async () => {
+  const aliasGate = Promise.withResolvers<void>();
+  const first = parallelReport("hub", "first", 1);
+  const second = parallelReport("tidbx", "second", 1);
+  const reads: string[] = [];
+  const client = {
+    version: async (name: string) => {
+      reads.push(name);
+      if (name === "first") throw new Error("read failed");
+      return { createTime: daysAgo(90) };
+    },
+    tags: async (name: string) => {
+      if (name === "first") await aliasGate.promise;
+      return new Map([["build-000", digest(1)]]);
+    },
+    tag: async () => digest(1),
+    deleteTag: async () => true,
+  };
+  const execution = executePlans(
+    parallelConfig,
+    [
+      { repository: "hub", packageName: "first", report: first, client },
+      { repository: "tidbx", packageName: "second", report: second, client },
+    ],
+    1,
+    () => now,
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(reads, ["first"]);
+  aliasGate.resolve();
+  await execution;
+  assertEquals(reads, ["first", "second"]);
+  assertEquals(first.delete_tags[0].action, "revalidation_failed");
+  assertEquals(second.delete_tags[0].action, "deleted_tag");
+});
+
+Deno.test("deadline reached during a final target read blocks new DELETE requests", async () => {
+  let time = now;
+  let deletes = 0;
+  const report = parallelReport("hub", "deadline", 4);
+  await executePlans(
+    parallelConfig,
+    [{
+      repository: "hub",
+      packageName: "deadline",
+      report,
+      client: {
+        version: async () => ({ createTime: daysAgo(90) }),
+        tags: async () =>
+          new Map(report.delete_tags.map((item) => [item.tag, item.version])),
+        tag: async () => {
+          time = now + 1;
+          return digest(1);
+        },
+        deleteTag: async () => {
+          deletes++;
+          return true;
+        },
+      },
+    }],
+    2,
+    () => time,
+    now + 1,
+  );
+  assertEquals(deletes, 0);
+  assertEquals(
+    report.delete_tags.every((item) =>
+      item.action === "deferred_execution_deadline"
+    ),
+    true,
+  );
+});
+
+Deno.test("scan applies the configured deletion cap once across all repositories", async () => {
+  const savedFetch = globalThis.fetch;
+  const gate = Promise.withResolvers<void>();
+  const firstBatch = Promise.withResolvers<void>();
+  let active = 0;
+  let peak = 0;
+  const startedRepositories: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const path = decodeURIComponent(url.pathname);
+    const repository = /repositories\/([^/]+)/.exec(path)![1];
+    const base =
+      `https://artifactregistry.googleapis.com/v1/projects/example-builds/locations/us/repositories/${repository}`;
+    const packageName = /packages\/([^/]+)/.exec(path)?.[1];
+    const root = `${base}/packages/${packageName}`;
+    const version = `${root}/versions/${digest(1)}`;
+    let body: unknown;
+    if (init?.method === "DELETE") {
+      active--;
+      body = {};
+    } else if (url.href === base) {
+      body = { format: "DOCKER", mode: "STANDARD_REPOSITORY" };
+    } else if (path.endsWith("/packages")) {
+      body = {
+        packages: ["a", "b"].map((name) => ({
+          name: `${base}/packages/${name}`,
+        })),
+      };
+    } else if (path.endsWith("/versions")) {
+      body = { versions: [{ name: version, createTime: daysAgo(90) }] };
+    } else if (path.endsWith(`/versions/${digest(1)}`)) {
+      active++;
+      peak = Math.max(peak, active);
+      startedRepositories.push(repository);
+      if (active === 3) firstBatch.resolve();
+      await gate.promise;
+      body = { createTime: daysAgo(90) };
+    } else if (path.endsWith("/tags")) {
+      body = {
+        tags: ["build-000", "build-001"].map((tag) => ({
+          name: `${root}/tags/${tag}`,
+          version,
+        })),
+      };
+    } else if (path.includes("/tags/")) body = { version };
+    else throw new Error("Unexpected fixture request");
+    return new Response(JSON.stringify(body));
+  };
+  try {
+    const execution = scan(
+      parallelConfig,
+      { workers: 2, deleteWorkers: 3, summaryMaxTagDetails: 1000 },
+      "execute",
+      "fixture-token",
+    );
+    await firstBatch.promise;
+    assertEquals(active, 3);
+    assertEquals(new Set(startedRepositories).size, 2);
+    gate.resolve();
+    const report = await execution;
+    assertEquals(peak, 3);
+    assertEquals(active, 0);
+    assertEquals((report.totals as Record<string, number>).deleted_tags, 8);
+    assertEquals(
+      (report.performance as Record<string, number>).delete_workers,
+      3,
+    );
+  } finally {
+    gate.resolve();
+    globalThis.fetch = savedFetch;
+  }
+});
+
+Deno.test("already-issued DELETE requests complete and remain counted after a sibling fails", async () => {
+  const requestsStarted = Promise.withResolvers<void>();
+  const badDelete = Promise.withResolvers<boolean>();
+  const goodDelete = Promise.withResolvers<boolean>();
+  const report = parallelReport("hub", "in-flight", 5);
+  const requests: string[] = [];
+  const execution = executePlans(
+    parallelConfig,
+    [{
+      repository: "hub",
+      packageName: "in-flight",
+      report,
+      client: {
+        version: async () => ({ createTime: daysAgo(90) }),
+        tags: async () =>
+          new Map(report.delete_tags.map((item) => [item.tag, item.version])),
+        tag: async () => digest(1),
+        deleteTag: async (_name: string, tag: string) => {
+          requests.push(tag);
+          if (requests.length === 2) requestsStarted.resolve();
+          return await (tag === "build-000"
+            ? badDelete.promise
+            : goodDelete.promise);
+        },
+      },
+    }],
+    2,
+    () => now,
+  );
+  await requestsStarted.promise;
+  badDelete.reject(new Error("forbidden"));
+  await Promise.resolve();
+  await Promise.resolve();
+  goodDelete.resolve(true);
+  await execution;
+  assertEquals(requests, ["build-000", "build-001"]);
+  assertEquals(report.delete_tags.map((item) => item.action), [
+    "delete_failed",
+    "deleted_tag",
+    ...Array(3).fill("not_attempted_after_error"),
+  ]);
 });
