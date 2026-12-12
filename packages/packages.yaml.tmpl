@@ -3126,7 +3126,7 @@ components:
         if: {{ semver.CheckConstraint ">= 8.5.4-0" .Release.version }}
         os: [linux, darwin]
         arch: [amd64, arm64]
-        profile: [release, nextgen]
+        profile: [release, nextgen, failpoint]
         steps:
           release:
             - script: make cdc
@@ -3137,6 +3137,8 @@ components:
             {{- end }}
           nextgen:
             - script: NEXT_GEN=1 make cdc
+          failpoint:
+            - script: make build-cdc-with-failpoint
         artifacts:
           - name: "cdc-{{ .Release.version }}-{{ .Release.os }}-{{ .Release.arch }}.tar.gz"
             files:
