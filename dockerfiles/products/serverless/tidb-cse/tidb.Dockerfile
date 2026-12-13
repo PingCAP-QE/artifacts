@@ -1,4 +1,4 @@
-FROM ghcr.io/pingcap-qe/bases/tidb-base:v2026.11.29-12.g81f84ab
+FROM ghcr.io/pingcap-qe/bases/tidb-base:v2026.12.13-2.g9319e2c
 RUN dnf install -y epel-release \
     && dnf install -y dumb-init nmap-ncat \
     && ln -sfn /bin/bash /bin/sh \

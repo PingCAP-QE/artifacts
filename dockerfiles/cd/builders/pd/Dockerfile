@@ -42,7 +42,7 @@ RUN /ws/bin/pd-ctl -V
 RUN /ws/bin/pd-recover -V
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.11.29-12.g81f84ab
+FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.12.13-2.g9319e2c
 COPY --from=building /ws/bin/pd-server  /pd-server
 COPY --from=building /ws/bin/pd-ctl     /pd-ctl
 COPY --from=building /ws/bin/pd-recover /pd-recover

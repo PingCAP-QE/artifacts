@@ -41,7 +41,7 @@ RUN GOPROXY=${GOPROXY} make cdc -C /ws
 RUN /ws/bin/cdc version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/tools-base:v2026.11.29-12.g81f84ab
+FROM ghcr.io/pingcap-qe/bases/tools-base:v2026.12.13-2.g9319e2c
 
 COPY --from=building /ws/bin/cdc /cdc
 EXPOSE 8300

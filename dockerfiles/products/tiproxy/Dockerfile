@@ -1,4 +1,4 @@
-ARG BASE_IMG=ghcr.io/pingcap-qe/bases/pingcap-base:v2026.11.29-12.g81f84ab
+ARG BASE_IMG=ghcr.io/pingcap-qe/bases/pingcap-base:v2026.12.13-2.g9319e2c
 FROM $BASE_IMG
 COPY --chmod=0755 tiproxy tiproxyctl /bin/
 COPY --chmod=0644 conf/* /etc/proxy/

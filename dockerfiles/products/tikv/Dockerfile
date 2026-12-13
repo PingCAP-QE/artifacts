@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tikv-base:v2026.11.29-12.g81f84ab
+ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tikv-base:v2026.12.13-2.g9319e2c
 FROM $BASE_IMG
 COPY --chmod=755 tikv-server tikv-ctl /
 ENV MALLOC_CONF="prof:true,prof_active:false"
