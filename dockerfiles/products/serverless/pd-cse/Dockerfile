@@ -1,4 +1,4 @@
-FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.11.29-12.g81f84ab
+FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.12.13-2.g9319e2c
 RUN dnf install --allowerasing -y curl \
     && ln -sfn /bin/bash /bin/sh \
     && dnf clean all

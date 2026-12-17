@@ -1,4 +1,4 @@
-ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tools-base:v2026.11.29-12.g81f84ab
+ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tools-base:v2026.12.13-2.g9319e2c
 FROM $BASE_IMG
 COPY --chmod=755 cdc /cdc
 EXPOSE 8300
