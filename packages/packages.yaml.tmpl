@@ -3410,9 +3410,6 @@ components:
                 if [ -d "${latest_devtoolset_dir}" ]; then
                     source ${latest_devtoolset_dir}/enable
                 fi
-                if [ "$(uname -m)" == "aarch64" ]; then
-                    export JEMALLOC_SYS_WITH_LG_PAGE=16
-                fi
             - script: |
                 cargo pkgid
                 make release
