@@ -64,7 +64,7 @@ RUN --mount=type=cache,target=/tikv/target \
 RUN /tikv/bin/tikv-server --version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/tikv-base:v2026.11.29-12.g81f84ab
+FROM ghcr.io/pingcap-qe/bases/tikv-base:v2026.12.20-1.g3dfd1a2
 
 ENV MALLOC_CONF="prof:true,prof_active:false"
 COPY --from=building /tikv/bin/tikv-server  /tikv-server
