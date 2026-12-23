@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tidb-base:v2026.11.29-12.g81f84ab
+ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tidb-base:v2026.12.20-1.g3dfd1a2
 FROM $BASE_IMG
 COPY --chmod=755 tidb-server /tidb-server
 COPY --chmod=755 audit-1.so whitelist-1.so /plugins/
