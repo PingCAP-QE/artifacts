@@ -13,7 +13,7 @@ baselineUrl.pathname = Deno.args[0];
 const baseline = await import(baselineUrl.href) as typeof optimized;
 const config = {
   schema_version: 4,
-  mode: "dry_run" as const,
+  mode: "execute" as const,
   project: "fixture",
   location: "us",
   policies: [{
@@ -25,6 +25,19 @@ const config = {
     older_than_days: 30,
   }],
 };
+// Older baselines only accepted dry_run even for simulated execution.
+function baselineConfig() {
+  try {
+    return baseline.validateConfig(config);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      error.message !== "only dry_run mode is supported"
+    ) throw error;
+    return baseline.validateConfig({ ...config, mode: "dry_run" });
+  }
+}
+const beforeConfig = baselineConfig();
 const root =
   "https://artifactregistry.googleapis.com/v1/projects/fixture/locations/us/repositories/hub";
 const digest = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`;
@@ -101,7 +114,7 @@ async function trial(module: typeof optimized, sizes: number[]) {
   };
   const start = performance.now();
   const report = await module.scan(
-    config,
+    module === baseline ? beforeConfig : config,
     { workers: 12, deleteWorkers: 32, summaryMaxTagDetails: 1000 },
     "execute",
     "fixture-token",

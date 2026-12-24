@@ -1,5 +1,5 @@
 schema_version: 4
-mode: dry_run
+mode: execute
 project: pingcap-testing-account
 location: us
 

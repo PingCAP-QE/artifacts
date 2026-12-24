@@ -2,12 +2,6 @@ name: GAR retention inventory
 
 on:
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Preview tag cleanup without deleting tags'
-        type: boolean
-        required: true
-        default: false
   schedule:
     # Daily at 00:00 Asia/Shanghai (16:00 UTC on the preceding day).
     - cron: '0 16 * * *'
@@ -80,16 +74,11 @@ jobs:
           GAR_RETENTION_DELETE_WORKERS: 32
           GAR_RETENTION_EXECUTION_SECONDS: 2400
           GAR_RETENTION_SUMMARY_MAX_TAG_DETAILS: 1000
-          GAR_RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           set -euo pipefail
           test -n "$GAR_RETENTION_ACCESS_TOKEN"
-          mode=--execute
-          if [[ "$GAR_RETENTION_DRY_RUN" == 'true' ]]; then
-            mode=--dry-run
-          fi
           deno run --allow-net --allow-env --allow-read .github/scripts/gar_retention_inventory.ts \
-            "$mode" --summary > "$RUNNER_TEMP/gar-retention-report.json"
+            --use-config-mode --summary > "$RUNNER_TEMP/gar-retention-report.json"
       - name: Publish aggregate results
         if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
         run: |
@@ -101,7 +90,7 @@ jobs:
         if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gar-retention-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry-run' || 'execute' }}-${{ github.run_id }}
+          name: gar-retention-${{ github.run_id }}
           path: ${{ runner.temp }}/gar-retention-report.json
           if-no-files-found: error
           retention-days: 14

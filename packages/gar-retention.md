@@ -1,11 +1,15 @@
 # GAR retention tag cleanup
 
 The retention job uses Deno and the GAR REST API to enumerate every configured
-package, version and tag, then evaluates the configured rules. **Scheduled runs
-execute tag cleanup.** Manual runs execute by default too; select `dry_run: true`
-in `workflow_dispatch` to preview without sending DELETE requests. Only individual
-tags are deleted; the script never changes repository cleanup policies or deletes
-versions, images or packages.
+package, version and tag, then evaluates the configured rules. **Scheduled and manual
+runs both follow `mode` in [gar-retention.yaml](./gar-retention.yaml).**
+The daily schedule runs at 00:00 Asia/Shanghai (16:00 UTC). With `mode: execute`,
+both triggers delete eligible tags. Set `mode: dry_run` on main to preview
+future runs without sending DELETE requests. Missing or invalid modes fail
+validation before authentication. Manual dispatch takes no inputs.
+
+The script deletes individual tags only. It never changes repository cleanup
+policies or deletes versions, images or packages.
 
 ## Configuration
 
@@ -120,13 +124,13 @@ breakdown (`protected_tag`, `protected_digest`, `too_new` and
 `no_matching_policy`) and every candidate detail.
 
 The complete JSON report is also uploaded as the short-lived
-`gar-retention-<dry-run|execute>-<run_id>` artifact, so a large full scan does not
-depend on the Summary page's rendering limit. Summary and artifact publication
+`gar-retention-<run_id>` artifact. Both the JSON report and the Action Summary
+show the effective mode. Summary and artifact publication
 also run after a scan/execution failure when a report was produced. Version-impact
 counts describe the initial plan, not a post-deletion inventory. Each tag's
 `action` records whether it was deleted, skipped, failed or not attempted.
 
-Execution settings are deliberately outside the policy file. The workflow sets
+Concurrency, time limits and report size stay outside the policy file. The workflow sets
 `GAR_RETENTION_WORKERS` for package inventory concurrency per repository,
 `GAR_RETENTION_DELETE_WORKERS` for global tag deletion concurrency,
 `GAR_RETENTION_EXECUTION_SECONDS` for a shared deletion time budget, and
@@ -179,10 +183,10 @@ deno run --allow-net --allow-env --allow-read --allow-run=gcloud \
 Use `--check-config` for offline validation. Use `--render-summary REPORT`
 to render a saved JSON report as GitHub-style Markdown.
 
-Local execution defaults to preview, preserving the configuration's `mode:
-dry_run`. Supply `--execute` explicitly to perform tag deletion; `--dry-run` and
-`--execute` are mutually exclusive. The workflow explicitly selects one mode and
-never relies on the local default.
+Local runs default to preview even when the policy allows deletion. Use
+`--dry-run` to request a preview explicitly. The workflow passes
+`--use-config-mode` to follow the checked-out policy. Local `--execute` requires
+`mode: execute` and fails with `mode: dry_run`. These flags are mutually exclusive.
 
 The workflow keeps the existing WIF provider and service account variable
 `GAR_RETENTION_READER_SERVICE_ACCOUNT` for compatibility. That account needs its

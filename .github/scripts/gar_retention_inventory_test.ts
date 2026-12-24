@@ -37,6 +37,7 @@ const config = {
   location: "us",
   policies: [policy],
 };
+const executeConfig = { ...config, mode: "execute" as const };
 const oldVersions = new Map([[digest(1), { createTime: daysAgo(90) }]]);
 const realVersions = new Map([[digest(1), { createTime: daysAgo(30) }]]);
 const realConfig = validateConfig(
@@ -73,10 +74,21 @@ Deno.test("configuration", async (t) => {
       input: { ...config, schema_version: 3 },
       error: "unsupported schema",
     },
+    { name: "execution mode", input: executeConfig },
     {
-      name: "execution mode",
-      input: { ...config, mode: "execute" },
-      error: "only dry_run mode is supported",
+      name: "bad mode",
+      input: { ...config, mode: "other" },
+      error: "invalid mode: expected dry_run or execute",
+    },
+    {
+      name: "boolean mode",
+      input: { ...config, mode: false },
+      error: "invalid mode: expected dry_run or execute",
+    },
+    {
+      name: "missing mode",
+      input: { ...config, mode: undefined },
+      error: "invalid mode: expected dry_run or execute",
     },
     {
       name: "invalid project",
@@ -2030,11 +2042,42 @@ Deno.test("keep-only policy protects sibling aliases only within its scope", asy
   }
 });
 
-Deno.test("execution mode defaults to preview locally and rejects conflicting flags", () => {
-  assertEquals(executionMode([]), "dry_run");
-  assertEquals(executionMode(["--dry-run"]), "dry_run");
-  assertEquals(executionMode(["--execute"]), "execute");
-  assertThrows(() => executionMode(["--execute", "--dry-run"]), Error);
+Deno.test("automation follows policy and local runs default to preview", () => {
+  for (const c of [config, executeConfig]) {
+    assertEquals(executionMode(c, ["--use-config-mode", "--summary"]), c.mode);
+    assertEquals(executionMode(c, []), "dry_run");
+    assertEquals(executionMode(c, ["--dry-run"]), "dry_run");
+    assertThrows(() => executionMode(c, ["--execute", "--dry-run"]), Error);
+    assertThrows(
+      () => executionMode(c, ["--use-config-mode", "--execute"]),
+      Error,
+    );
+    assertThrows(
+      () => executionMode(c, ["--use-config-mode", "--dry-run"]),
+      Error,
+    );
+  }
+  assertEquals(executionMode(executeConfig, ["--execute"]), "execute");
+  assertThrows(() => executionMode(config, ["--execute"]), Error);
+});
+
+Deno.test("dry_run blocks direct execution before any GAR request", async () => {
+  const runtime = { workers: 1, summaryMaxTagDetails: 1000 };
+  await assertRejects(
+    () => scan(config, runtime, "execute", "fixture"),
+    Error,
+    "execution disabled",
+  );
+  await assertRejects(
+    () => executePlans(config, [], 1),
+    Error,
+    "execution disabled",
+  );
+  await assertRejects(
+    () => new GAR(config, "fixture", "hub").deleteTag("pkg", "tag"),
+    Error,
+    "execution disabled",
+  );
 });
 
 Deno.test("execution revalidates each candidate before deleting", async (t) => {
@@ -2121,7 +2164,7 @@ Deno.test("execution revalidates each candidate before deleting", async (t) => {
         },
       };
       const report = await executePackage(
-        config,
+        executeConfig,
         "hub",
         pkg,
         client,
@@ -2155,7 +2198,7 @@ Deno.test("execution stops a package after an error and rechecks protection for 
       async () => {
         let deletes = 0;
         const report = await executePackage(
-          config,
+          executeConfig,
           "hub",
           pkg,
           {
@@ -2284,12 +2327,14 @@ Deno.test("GAR scan uses only tag DELETE in execution and publishes partial fail
           );
         };
         try {
+          const policyConfig = { ...config, mode };
           const report = await scan(
-            config,
+            policyConfig,
             { workers: 1, summaryMaxTagDetails: 1000 },
-            mode,
+            executionMode(policyConfig, ["--use-config-mode", "--summary"]),
             "fixture-token",
           );
+          assertEquals(report.mode, mode);
           const totals = report.totals as Record<string, number>;
           const shouldDelete = mode === "execute" &&
             (failure === "none" || failure === "delete" ||
@@ -2335,7 +2380,7 @@ Deno.test("GAR scan uses only tag DELETE in execution and publishes partial fail
 });
 
 Deno.test("GAR refuses to delete tags outside discovered packages", async () => {
-  const client = new GAR(config, "fixture-token", "hub");
+  const client = new GAR(executeConfig, "fixture-token", "hub");
   let failed = false;
   try {
     await client.deleteTag("not-discovered", "build");
@@ -2350,7 +2395,7 @@ Deno.test("execution time budget defers remaining tags without DELETE requests",
     throw new Error("no GAR call is expected after the deadline");
   };
   const report = await executePackage(
-    config,
+    executeConfig,
     "hub",
     pkg,
     {
@@ -2405,7 +2450,7 @@ Deno.test("version and alias reads overlap but the target read waits for both", 
   const aliasesGate = Promise.withResolvers<void>();
   const calls: string[] = [];
   const execution = executePackage(
-    config,
+    executeConfig,
     "hub",
     pkg,
     {
@@ -2448,7 +2493,7 @@ Deno.test("version and alias reads overlap but the target read waits for both", 
 });
 
 const parallelConfig = {
-  ...config,
+  ...executeConfig,
   policies: [{
     ...policy,
     repositories: ["hub", "tidbx"],
