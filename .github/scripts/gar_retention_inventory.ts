@@ -12,7 +12,7 @@ type Policy = {
 };
 type Config = {
   schema_version: number;
-  mode: "dry_run";
+  mode: Mode;
   project: string;
   location: string;
   policies: Policy[];
@@ -43,7 +43,7 @@ function regexes(patterns: string[], field: string): RegExp[] {
 function validateConfig(raw: unknown): Config {
   const c = raw as Partial<Config>;
   requireValue(c.schema_version === 4, "unsupported schema");
-  requireValue(c.mode === "dry_run", "only dry_run mode is supported");
+  requireValue(c.mode === "dry_run" || c.mode === "execute", "invalid mode: expected dry_run or execute");
   requireValue(typeof c.project === "string" && IDENTIFIER.test(c.project), "invalid GAR project");
   requireValue(typeof c.location === "string" && IDENTIFIER.test(c.location), "invalid GAR location");
   requireValue(Array.isArray(c.policies) && c.policies.length > 0 && c.policies.length <= 30, "invalid policies");
@@ -183,6 +183,7 @@ class GAR {
     return body ? lastPathPart(String(JSON.parse(new TextDecoder().decode(body)).version)) : null;
   }
   async deleteTag(packageName: string, tag: string): Promise<boolean> {
+    requireExecution(this.config);
     const response = await fetch(this.resource(packageName, "tags", tag), {
       method: "DELETE", headers: { Authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(30_000),
     });
@@ -262,9 +263,19 @@ function failureReason(error: unknown): string {
   return "GAR request or validation failed";
 }
 
-function executionMode(args: string[]): Mode {
-  requireValue(!(args.includes("--execute") && args.includes("--dry-run")), "choose either --execute or --dry-run");
-  return args.includes("--execute") ? "execute" : "dry_run";
+function requireExecution(config: Config) {
+  requireValue(config.mode === "execute", "execution disabled by config");
+}
+
+function executionMode(config: Config, args: string[]): Mode {
+  const flags = args.filter((arg) => ["--use-config-mode", "--dry-run", "--execute"].includes(arg));
+  requireValue(flags.length <= 1, "choose only one of --use-config-mode, --dry-run or --execute");
+  if (flags[0] === "--use-config-mode") return config.mode;
+  if (flags[0] === "--execute") {
+    requireExecution(config);
+    return "execute";
+  }
+  return "dry_run";
 }
 
 type PackageReport = ReturnType<typeof planPackage> & {
@@ -275,6 +286,7 @@ type ExecutionClient = Pick<GAR, "version" | "tags" | "tag" | "deleteTag">;
 type ExecutionPlan = { repository: string; packageName: string; client: ExecutionClient; report: PackageReport };
 
 async function executePlans(config: Config, plans: ExecutionPlan[], workers: number, now = () => Date.now(), deadline = Infinity) {
+  requireExecution(config);
   requireValue(Number.isInteger(workers) && workers >= 1 && workers <= 64, "invalid delete worker count");
   const states = plans.map(({ report, ...plan }) => ({
     ...plan,
@@ -349,6 +361,7 @@ async function executePackage(config: Config, repository: string, packageName: s
 }
 
 async function scan(config: Config, runtime: RuntimeOptions, mode: Mode = "dry_run", accessToken = ""): Promise<Record<string, unknown>> {
+  if (mode === "execute") requireExecution(config);
   accessToken ||= await token();
   const started = performance.now();
   const deadline = Date.now() + (runtime.executionSeconds ?? 2400) * 1000;
@@ -474,8 +487,11 @@ async function main() {
   const renderPath = renderIndex >= 0 ? args[renderIndex + 1] : undefined;
   if (renderPath) { console.log(markdown(JSON.parse(await Deno.readTextFile(renderPath)))); return; }
   const config = validateConfig(parseYaml(await Deno.readTextFile(configPath)));
-  if (args.includes("--check-config")) { console.log("Full GAR dry-run configuration is valid (no tag deletion)."); return; }
-  const report = await scan(config, runtimeOptions(args), executionMode(args));
+  if (args.includes("--check-config")) {
+    console.log(`Valid GAR configuration, mode=${config.mode} (validation only)`);
+    return;
+  }
+  const report = await scan(config, runtimeOptions(args), executionMode(config, args));
   console.log(JSON.stringify(report, null, 2));
   if ((report.errors as string[]).length || Number((report.totals as Record<string, unknown>).failed_tags)) Deno.exitCode = 1;
 }
