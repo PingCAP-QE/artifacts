@@ -38,6 +38,27 @@ ENV PATH="/opt/cmake/bin:/usr/local/bin/:${PATH}:/usr/local/go/bin:/root/.cargo/
     CXX=clang++ \
     LD=ld.lld
 
+# The TiFlash root rust-toolchain.toml points to tiflash-proxy, which can
+# request nightly-2023-12-28 even though the upstream bake script installs
+# nightly-2024-12-12. Include the older pinned toolchain without changing
+# the default selected by the upstream bake script.
+RUN rustup toolchain install nightly-2023-12-28 --profile minimal \
+    --component rustfmt,clippy,rust-src,rust-analyzer
+
+# Check the implicit checkout toolchain and components without network access.
+RUN --network=none set -eu; \
+    smoke_dir=$(mktemp -d); \
+    cd "$smoke_dir"; \
+    printf '[toolchain]\nchannel = "nightly-2023-12-28"\ncomponents = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]\nprofile = "minimal"\n' > rust-toolchain.toml; \
+    rustc --version; \
+    cargo --version; \
+    cargo fmt --version; \
+    cargo clippy --version; \
+    rust-analyzer --version; \
+    test -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library"; \
+    cd /; \
+    rm -rf "$smoke_dir"
+
 ########### stage: non-root-builder, used for development with non-root user.
 FROM builder AS non-root-builder
 # The non-root stage exists to prove a build works without root, so it must
