@@ -669,6 +669,55 @@ function test_ticdc_consumer_routing() {
     done
 }
 
+function test_ticdc_failpoint_routing() {
+    local repo_root="$PWD"
+    local registry="us-docker.pkg.dev/pingcap-testing-account/hub"
+    local tmp
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$tmp'" RETURN
+    mkdir -p "$tmp/gen"
+
+    local version ref os ac script
+    for version in v8.5.8 v9.0.0; do
+        ref=master
+        [ "$version" != v8.5.8 ] || ref=release-8.5
+        for os in linux darwin; do
+            for ac in amd64 arm64; do
+                script="$tmp/artifacts-$version-$os-$ac.sh"
+                (
+                    cd "$tmp/gen" || exit 1
+                    "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+                        ticdc "$os" "$ac" "$version" failpoint "$ref" 123456789abcdef \
+                        "$repo_root/packages/packages.yaml.tmpl" "$script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+                )
+                shellcheck -S error "$script"
+                grep -qF 'make build-cdc-with-failpoint' "$script"
+                if grep -qF 'make consumer' "$script"; then
+                    echo "❌ failpoint artifacts must not build release-only consumer tools"
+                    exit 1
+                fi
+                if [ "$os" = linux ]; then
+                    script="$tmp/images-$version-$ac.sh"
+                    (
+                        cd "$tmp/gen" || exit 1
+                        "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+                            ticdc "$os" "$ac" "$version" failpoint "$ref" 123456789abcdef \
+                            "$repo_root/packages/packages.yaml.tmpl" "$script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+                    )
+                    check_generated_build_script "$script"
+                    grep -qF 'make build-cdc-with-failpoint' "$script"
+                    assert_image_in_multi_arch "$script" "$registry/pingcap/ticdc/image"
+                    if grep -qF 'test-images/consumer' "$script"; then
+                        echo "❌ failpoint images must not publish release-only consumer tools"
+                        exit 1
+                    fi
+                fi
+            done
+        done
+    done
+}
+
 function test_gen_offline_package_artifacts_script() {
     local versions="v9.0.0 v8.5.0 v8.1.0 v8.0.0 v7.5.0 v7.1.0 v6.5.12 v6.5.11 v6.5.7-2 v6.5.0 v6.1.0"
     local operating_systems="linux"
@@ -900,6 +949,7 @@ function main() {
     test_gen_package_images_script_freedom_releasing
     test_images_commit_metadata_from_env
     test_ticdc_consumer_routing
+    test_ticdc_failpoint_routing
     echo "<<<<<<<< test_gen_package_images_script <<<<<<<<<<"
 
     echo ">>>>>>>> test_git_tag_short_sha_dedup >>>>>>>>>>>"
