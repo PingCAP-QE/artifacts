@@ -1,5 +1,35 @@
+# BusyBox has not published a release containing the fix for CVE-2026-136411.
+# Build the first fixed upstream revision as a static musl binary so it keeps
+# the same portable, multi-call interface as the previous *-musl image.
+FROM alpine:3.23 AS busybox-builder
+ARG BUSYBOX_COMMIT=b67f7b7d14ac98ca84491718d364b955d21a9cd5
+ARG BUSYBOX_ARCHIVE_SHA256=257242111f3e03d51b18e4d65fcf450eea54c495c30c656222e5c1982ced7b7c
+ARG BUSYBOX_NO_CBQ_PATCH_SHA256=8451446ee0c7128f3eaca0322f113dadc11d1c05f616f6543a77908648f50785
+RUN apk add --no-cache build-base linux-headers patch perl
+RUN wget -q -O /tmp/busybox.tar.gz \
+        "https://github.com/mirror/busybox/archive/${BUSYBOX_COMMIT}.tar.gz" && \
+    wget -q -O /tmp/no-cbq.patch \
+        "https://raw.githubusercontent.com/docker-library/busybox/5741ecc8d7d64c02eb40fecc9f3c3b1bc5cb07fc/.patches/no-cbq.patch" && \
+    echo "${BUSYBOX_ARCHIVE_SHA256}  /tmp/busybox.tar.gz" | sha256sum -c - && \
+    echo "${BUSYBOX_NO_CBQ_PATCH_SHA256}  /tmp/no-cbq.patch" | sha256sum -c - && \
+    mkdir -p /src && \
+    tar -xzf /tmp/busybox.tar.gz --strip-components=1 -C /src && \
+    patch -d /src -p1 < /tmp/no-cbq.patch
+WORKDIR /src
+RUN make defconfig && \
+    sed -i \
+        -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
+        -e 's/^CONFIG_FEATURE_HAVE_RPC=y$/# CONFIG_FEATURE_HAVE_RPC is not set/' \
+        -e 's/^CONFIG_FEATURE_INETD_RPC=y$/# CONFIG_FEATURE_INETD_RPC is not set/' \
+        -e 's/^CONFIG_FEATURE_UTMP=y$/# CONFIG_FEATURE_UTMP is not set/' \
+        -e 's/^CONFIG_FEATURE_WTMP=y$/# CONFIG_FEATURE_WTMP is not set/' \
+        .config && \
+    make oldconfig && \
+    make -j"$(nproc)" && \
+    ./busybox --help >/dev/null
+
 FROM quay.io/rockylinux/rockylinux:9.8.20260525.0
-COPY --from=busybox:1.38.0-musl /bin/busybox /bin/busybox
+COPY --from=busybox-builder /src/busybox /bin/busybox
 
 LABEL org.opencontainers.image.authors="wuhuizuo <wuhuizuo@gmail.com>" \
       org.opencontainers.image.title="pingcap-base" \
