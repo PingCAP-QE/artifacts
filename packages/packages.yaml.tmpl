@@ -3097,7 +3097,14 @@ components:
       sha: {{ .Git.sha | default "" }}
     version: {{ .Release.version }} # segment version.
     artifactory:
+      {{- if eq .Release.profile "test-tools" }}
+      # The test-tool repository is isolated from product packages.
+      package_repo: "{{ .Release.registry }}/pingcap/ticdc/test-packages/consumer"
+      # Keep existing consumer image tags for downstream CI consumers.
+      tag_suffix: ""
+      {{- else }}
       package_repo: "{{ .Release.registry }}/pingcap/ticdc/package"
+      {{- end }}
       tags:
         {{- if .Git.sha }}
         - {{ template "get_artifactory_exact_git_ref_tag" . }}
@@ -3130,11 +3137,6 @@ components:
         steps:
           release:
             - script: make cdc
-            {{- if eq .Git.ref "master" }}
-            - os: linux
-              arch: amd64
-              script: make consumer # for test tools
-            {{- end }}
           nextgen:
             - script: NEXT_GEN=1 make cdc
         artifacts:
@@ -3155,8 +3157,21 @@ components:
             dockerfile: dockerfiles/products/ticdc/Dockerfile
             files: # context files
               - { name: cdc, src: { path: bin/cdc } }
+      - description: Standalone TiCDC consumer test tools from master.
+        if: {{ and (eq .Git.ref "master") (semver.CheckConstraint ">= 8.5.4-0" .Release.version) }}
+        os: [linux]
+        arch: [amd64]
+        profile: [test-tools]
+        steps:
+          test-tools:
+            - script: make consumer
+        artifacts:
+          - name: "cdc-consumer-{{ .Release.version }}-{{ .Release.os }}-{{ .Release.arch }}.tar.gz"
+            files:
+              - name: cdc_consumer
+                src:
+                  path: bin/cdc_consumer
           - name: testing container image - consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (eq .Git.ref "master") }}
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/consumer"

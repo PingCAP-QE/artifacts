@@ -6,7 +6,9 @@
 # crane: https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md
 # oras: https://oras.land/docs/category/oras-commands/
 {{- $tag_suffix := "" }}
-{{- if ne .profile "release" }}
+{{- if has .artifactory "tag_suffix" }}
+{{- $tag_suffix = .artifactory.tag_suffix }}
+{{- else if ne .profile "release" }}
 {{- $tag_suffix = printf "-%s" .profile }}
 {{- end }}
 
