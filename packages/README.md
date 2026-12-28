@@ -15,6 +15,11 @@ Central declarative congfigurations for artifacts delivering.
 - `release`: community release profile.
 - `enterprise`: enterprise release profile, it will not publish any tiup pkgs.
 - `failpoint`: enable failpoint switch on community profile.
+- `test-tools`: independent CI testing tools; for TiCDC master on Linux/AMD64,
+  builds only `cdc_consumer`, publishes an isolated OCI binary package under
+  `pingcap/ticdc/test-packages/consumer`, and publishes the existing consumer
+  image under `pingcap/ticdc/test-images/consumer:master_linux_amd64`. The
+  release and nextgen profiles build product CDC only.
 - `fips`: fips feature release without enterprise plugins.
 - `rust`: builds only the standalone Rust SQL node (`tidb-server`) for
   `pingcap/tidb@hparser-integration` on `linux/amd64` and `linux/arm64`, and publishes the
@@ -22,6 +27,12 @@ Central declarative congfigurations for artifacts delivering.
   (`docker.io/rustlang/rust:nightly-2026-08-22`, glibc) and builds no container images.
 
 ## For component binaries packages and container images
+
+By default, every non-release profile appends `-<profile>` to its tags.
+An explicit `artifactory.tag_suffix` overrides that default (including an
+empty string). Use an override only when the profile publishes to repos
+separate from product artifacts and must retain an existing tag contract.
+
 
 Configuration template: [packages.yaml.tmpl](./packages.yaml.tmpl)
 

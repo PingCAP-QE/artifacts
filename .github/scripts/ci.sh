@@ -384,7 +384,7 @@ function test_gen_package_images_script() {
         done
     done
 
-    # ticdc release images. The master/amd64-only consumer test tool is auto-excluded from multi-arch collection.
+    # TiCDC release images contain only the product.
     local cm="ticdc"
     local cdc_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/image"
     local consumer_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/consumer"
@@ -396,6 +396,10 @@ function test_gen_package_images_script() {
             check_generated_build_script packages/scripts/build-package-images.sh
             assert_image_in_multi_arch packages/scripts/build-package-images.sh "$cdc_image"
             assert_image_excluded_from_multi_arch packages/scripts/build-package-images.sh "$consumer_image"
+            if grep -qF "$consumer_image" packages/scripts/build-package-images.sh; then
+                echo "❌ product release must not include consumer"
+                exit 1
+            fi
         done
     done
 
@@ -585,49 +589,63 @@ function test_ticdc_consumer_routing() {
 
     local img_script="$tmp/build-ticdc-images.sh"
     local art_script="$tmp/build-ticdc-artifacts.sh"
-    local archive_body f
+    local archive_body f tc os ac version profile ref
 
-    # Case 1: master + linux/amd64 + release builds make consumer and test-images/consumer only.
-    echo -en "[📃💿] ticdc master routing:\t"
+    # The new profile builds only the test tool, with an isolated package and
+    # the existing consumer image repo and tag (no profile suffix).
+    echo -en "[📃💿] ticdc test-tools routing:\t"
     (
         cd "$tmp/gen" || exit 1
         "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
-            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            ticdc linux amd64 v9.0.0 test-tools master 123456789abcdef \
             "$repo_root/packages/packages.yaml.tmpl" "$img_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
         "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
-            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            ticdc linux amd64 v9.0.0 test-tools master 123456789abcdef \
             "$repo_root/packages/packages.yaml.tmpl" "$art_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
     )
     check_generated_build_script "$img_script"
     shellcheck -S error "$art_script"
     for f in "$img_script" "$art_script"; do
-        grep -qF -- 'make cdc' "$f" || { echo "❌ missing 'make cdc' in $f"; exit 1; }
-        grep -qF -- 'make consumer' "$f" || { echo "❌ missing 'make consumer' in $f"; exit 1; }
-        if grep -qE 'kafka_consumer|pulsar_consumer|storage_consumer' "$f"; then
-            echo "❌ unexpected legacy consumer target in $f"
+        grep -qF -- 'make consumer' "$f" || { echo "❌ missing consumer build in $f"; exit 1; }
+        if grep -qE 'make cdc([[:space:]]|$)|kafka_consumer|pulsar_consumer|storage_consumer' "$f"; then
+            echo "❌ unexpected product or legacy build in $f"
             exit 1
         fi
     done
-    grep -qF -- "$registry/pingcap/ticdc/test-images/consumer" "$img_script" || {
-        echo "❌ missing test-images/consumer in $img_script"
-        exit 1
-    }
-    if grep -qE 'test-images/(kafka|pulsar|storage)-consumer' "$img_script"; then
-        echo "❌ unexpected legacy consumer image in $img_script"
+    grep -qF -- "$registry/pingcap/ticdc/test-images/consumer" "$img_script"
+    grep -qF -- 'master_linux_amd64' "$img_script"
+    grep -qF -- 'master-1234567_linux_amd64' "$img_script"
+    if grep -qE 'master-test-tools_linux_amd64|master-1234567-test-tools_linux_amd64|/pingcap/ticdc/image([:\"]|$)' "$img_script"; then
+        echo "❌ consumer image tag changed or product image included"
         exit 1
     fi
-    assert_image_in_multi_arch "$img_script" "$registry/pingcap/ticdc/image"
     assert_image_excluded_from_multi_arch "$img_script" "$registry/pingcap/ticdc/test-images/consumer"
     archive_body="$(awk '/^function archive\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$art_script")"
-    grep -qF -- 'bin/cdc' <<<"$archive_body" || { echo "❌ missing bin/cdc in ticdc archive"; exit 1; }
-    if grep -qF -- 'cdc_consumer' <<<"$archive_body"; then
-        echo "❌ ticdc main tarball must not include cdc_consumer"
+    grep -qF -- 'bin/cdc_consumer' <<<"$archive_body"
+    grep -qF -- "$registry/pingcap/ticdc/test-packages/consumer" "$art_script"
+    if grep -qE 'bin/cdc([[:space:]]|$)|/pingcap/ticdc/package([:\"]|$)|name: cdc$' "$art_script"; then
+        echo "❌ test tools must not publish the product package or TiUP component"
         exit 1
     fi
-    echo "✅ master builds consumer image only and keeps main tarball clean"
+    echo "✅ isolated test package, unchanged consumer image alias"
 
-    # Case 2 & 3: non-master refs and non-(linux/amd64 release) never build consumer or test-images.
+    # No test-tools route exists on unsupported refs or platforms.
+    for f in gen-package-artifacts-with-config.sh gen-package-images-with-config.sh; do
+        for tc in "linux|arm64|master" "darwin|amd64|master" "linux|amd64|release-8.5"; do
+            IFS='|' read -r os ac ref <<< "$tc"
+            if (cd "$tmp/gen" && "$repo_root/packages/scripts/$f" \
+                ticdc "$os" "$ac" v9.0.0 test-tools "$ref" 123456789abcdef \
+                "$repo_root/packages/packages.yaml.tmpl" "$tmp/unsupported.sh" "$registry" "$DEFAULT_GIT_URL" >/dev/null 2>&1); then
+                echo "❌ unsupported test-tools route accepted: $tc"
+                exit 1
+            fi
+        done
+    done
+
+    # All product routes, including pinned historical master, exclude test tools.
     local cases=(
+        "linux|amd64|v8.5.4-nextgen.202510.5-39-gdf1a8fdf|release|master"
+        "linux|amd64|v9.0.0|release|master"
         "linux|amd64|v8.5.4|release|release-8.5"
         "linux|amd64|v8.5.8-20260917-7ac0c1b|release|release-8.5-20260915-v8.5.8"
         "linux|amd64|v9.0.0-beta.1-5-gabc|release|release-9.0-beta.1"
@@ -637,7 +655,6 @@ function test_ticdc_consumer_routing() {
         "linux|amd64|v9.0.0|nextgen|master"
         "darwin|amd64|v9.0.0|release|master"
     )
-    local tc os ac version profile ref
     for tc in "${cases[@]}"; do
         IFS='|' read -r os ac version profile ref <<< "$tc"
         echo -en "[📃💿] ticdc non-consumer routing ($os/$ac/$profile $ref):\t"
