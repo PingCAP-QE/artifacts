@@ -6,6 +6,8 @@ PROJECT_ROOT_DIR=$(cd "${RELEASE_SCRIPTS_DIR}/../.." && pwd -P)
 
 # shellcheck source=lib/validate.sh
 source "${RELEASE_SCRIPTS_DIR}/lib/validate.sh"
+# shellcheck source=lib/source-capabilities.sh
+source "${RELEASE_SCRIPTS_DIR}/lib/source-capabilities.sh"
 
 function normalize_profile_for_match() {
     local profile="${1:-}"
@@ -71,6 +73,10 @@ function main() {
     GIT_REF="$git_ref" yq -i '.Git.ref = strenv(GIT_REF)' release-context.yaml
     GIT_SHA="$git_sha" yq -i '.Git.sha = strenv(GIT_SHA)' release-context.yaml
     GIT_URL_VALUE="$git_url" yq -i '.Git.url = strenv(GIT_URL_VALUE)' release-context.yaml
+
+    local consumer_supported
+    consumer_supported="$(ticdc_consumer_supported "$component" "$os" "$arch" "$profile_match" "$git_ref" "$git_sha")"
+    TICDC_CONSUMER_SUPPORTED="$consumer_supported" yq -i '.Git.ticdcConsumerSupported = env(TICDC_CONSUMER_SUPPORTED)' release-context.yaml
 
     gomplate --context .=release-context.yaml -f "$template_file" --out release-packages.yaml
     COMPONENT="$component" yq '.components[strenv(COMPONENT)]' release-packages.yaml >release-package.yaml

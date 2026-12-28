@@ -3089,6 +3089,7 @@ components:
               repo: "{{ .Release.registry }}/pingcap/tiflow/images/tiflow"
             context: . # just build under git repo folder.
             dockerfile: deployments/engine/docker/Dockerfile
+  {{- $buildTiCDCConsumer := and (eq .Git.ref "master") (eq .Release.profile "release") (eq .Release.os "linux") (eq .Release.arch "amd64") (has .Git "ticdcConsumerSupported") .Git.ticdcConsumerSupported }}
   ticdc:
     desc: ticdc components
     git:
@@ -3130,7 +3131,7 @@ components:
         steps:
           release:
             - script: make cdc
-            {{- if eq .Git.ref "master" }}
+            {{- if $buildTiCDCConsumer }}
             - os: linux
               arch: amd64
               script: make consumer # for test tools
@@ -3156,7 +3157,7 @@ components:
             files: # context files
               - { name: cdc, src: { path: bin/cdc } }
           - name: testing container image - consumer
-            if: {{ and (eq "release" .Release.profile) (eq "amd64" .Release.arch) (eq .Git.ref "master") }}
+            if: {{ $buildTiCDCConsumer }}
             type: image
             artifactory:
               repo: "{{ .Release.registry }}/pingcap/ticdc/test-images/consumer"

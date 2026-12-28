@@ -25,6 +25,16 @@ Central declarative congfigurations for artifacts delivering.
 
 Configuration template: [packages.yaml.tmpl](./packages.yaml.tmpl)
 
+### TiCDC consumer test image
+
+On the existing `master` / `release` / `linux/amd64` lane, both package
+generators require `ARTIFACTS_SOURCE_DIR` to point to the checked-out TiCDC
+repository root. They read the committed Makefile (and verify the requested
+Git SHA, when supplied) to detect its `consumer:` target. Historical commits
+without that target build only `cdc` and do not include a consumer image in
+the generated image plan. A failed Git probe, or a failed supported consumer
+build, is an error rather than an optional skip. Other lanes are unchanged.
+
 ### What's the golang version the builders are using
 
 - `(~ 6.0]`: golang `v1.18.x`

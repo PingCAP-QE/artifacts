@@ -360,6 +360,18 @@ function assert_image_excluded_from_multi_arch() {
     fi
 }
 
+# A real local Git checkout exercises capability detection without network.
+function create_ticdc_consumer_fixture() {
+    local dir=$1
+    git init -q "$dir"
+    printf 'cdc:\n\t@mkdir -p bin && touch bin/cdc\nkafka_consumer:\n\t@true\n' > "$dir/Makefile"
+    git -C "$dir" add Makefile
+    git -C "$dir" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm legacy
+    printf 'consumer:\n\t@false\n' >> "$dir/Makefile"
+    git -C "$dir" add Makefile
+    git -C "$dir" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm consumer
+}
+
 function test_gen_package_images_script() {
     local versions="v9.0.0 v8.5.4 v8.5.0 v8.1.0 v7.5.0 v7.1.0 v6.5.12 v6.5.11 v6.5.7-2 v6.5.0 v6.1.0"
     local os="linux"
@@ -389,15 +401,23 @@ function test_gen_package_images_script() {
     local cdc_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/image"
     local consumer_image="us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/ticdc/test-images/consumer"
     local ticdc_versions="v8.5.4 v9.0.0"
+    local fixture
+    fixture="$(mktemp -d)"
+    create_ticdc_consumer_fixture "$fixture/source"
+    local -x ARTIFACTS_SOURCE_DIR="$fixture/source"
+    local fixture_sha
+    fixture_sha="$(git -C "$ARTIFACTS_SOURCE_DIR" rev-parse HEAD)"
     for version in $ticdc_versions; do
         for ac in $architectures; do
             echo -en "[📃💿] $cm $os $ac $version $profile:\t"
-            $script "$cm" "$os" "$ac" "$version" "$profile" master 123456789abcdef "" "" us-docker.pkg.dev/pingcap-testing-account/hub "$DEFAULT_GIT_URL"
+            $script "$cm" "$os" "$ac" "$version" "$profile" master "$fixture_sha" "" "" us-docker.pkg.dev/pingcap-testing-account/hub "$DEFAULT_GIT_URL"
             check_generated_build_script packages/scripts/build-package-images.sh
             assert_image_in_multi_arch packages/scripts/build-package-images.sh "$cdc_image"
             assert_image_excluded_from_multi_arch packages/scripts/build-package-images.sh "$consumer_image"
         done
     done
+    rm -rf "$fixture"
+    unset ARTIFACTS_SOURCE_DIR
 
     # enterprise profile
     local profile="enterprise"
@@ -586,16 +606,21 @@ function test_ticdc_consumer_routing() {
     local img_script="$tmp/build-ticdc-images.sh"
     local art_script="$tmp/build-ticdc-artifacts.sh"
     local archive_body f
+    create_ticdc_consumer_fixture "$tmp/source"
+    local -x ARTIFACTS_SOURCE_DIR="$tmp/source"
+    local legacy_sha consumer_sha
+    legacy_sha="$(git -C "$ARTIFACTS_SOURCE_DIR" rev-parse HEAD^)"
+    consumer_sha="$(git -C "$ARTIFACTS_SOURCE_DIR" rev-parse HEAD)"
 
     # Case 1: master + linux/amd64 + release builds make consumer and test-images/consumer only.
     echo -en "[📃💿] ticdc master routing:\t"
     (
         cd "$tmp/gen" || exit 1
         "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
-            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            ticdc linux amd64 v9.0.0 release master "$consumer_sha" \
             "$repo_root/packages/packages.yaml.tmpl" "$img_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
         "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
-            ticdc linux amd64 v9.0.0 release master 123456789abcdef \
+            ticdc linux amd64 v9.0.0 release master "$consumer_sha" \
             "$repo_root/packages/packages.yaml.tmpl" "$art_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
     )
     check_generated_build_script "$img_script"
@@ -625,6 +650,52 @@ function test_ticdc_consumer_routing() {
         exit 1
     fi
     echo "✅ master builds consumer image only and keeps main tarball clean"
+
+    # A failing supported consumer recipe must still fail the build, not be swallowed.
+    if (cd "$ARTIFACTS_SOURCE_DIR" && "$art_script" -b > /dev/null 2>&1); then
+        echo "❌ a failed make consumer was ignored"
+        exit 1
+    fi
+
+    # Exactly the same declared version/ref, but a historical commit has no target.
+    git -C "$ARTIFACTS_SOURCE_DIR" checkout -q --detach "$legacy_sha"
+    (
+        cd "$tmp/gen" || exit 1
+        "$repo_root/packages/scripts/gen-package-images-with-config.sh" \
+            ticdc linux amd64 v9.0.0 release master "$legacy_sha" \
+            "$repo_root/packages/packages.yaml.tmpl" "$img_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+        "$repo_root/packages/scripts/gen-package-artifacts-with-config.sh" \
+            ticdc linux amd64 v9.0.0 release master "$legacy_sha" \
+            "$repo_root/packages/packages.yaml.tmpl" "$art_script" "$registry" "$DEFAULT_GIT_URL" > /dev/null
+    )
+    for f in "$img_script" "$art_script"; do
+        grep -qF -- 'make cdc' "$f" || { echo "❌ missing cdc build"; exit 1; }
+        if grep -qE 'make consumer|test-images/consumer|bin/cdc_consumer' "$f"; then
+            echo "❌ historical source incorrectly enabled consumer: $f"
+            exit 1
+        fi
+    done
+    check_generated_build_script "$img_script"
+    shellcheck -S error "$art_script"
+    assert_image_in_multi_arch "$img_script" "$registry/pingcap/ticdc/image"
+    (cd "$ARTIFACTS_SOURCE_DIR" && "$art_script" -b > /dev/null)
+
+    # Unknown or mismatched source is an error, not a negative capability.
+    for f in gen-package-images-with-config.sh gen-package-artifacts-with-config.sh; do
+        if (cd "$tmp/gen" && "$repo_root/packages/scripts/$f" \
+            ticdc linux amd64 v9.0.0 release master "$consumer_sha" \
+            "$repo_root/packages/packages.yaml.tmpl" "$tmp/invalid.sh" "$registry" "$DEFAULT_GIT_URL" > /dev/null 2>&1); then
+            echo "❌ mismatched source SHA accepted by $f"
+            exit 1
+        fi
+        if (cd "$tmp/gen" && ARTIFACTS_SOURCE_DIR= "$repo_root/packages/scripts/$f" \
+            ticdc linux amd64 v9.0.0 release master "$legacy_sha" \
+            "$repo_root/packages/packages.yaml.tmpl" "$tmp/invalid.sh" "$registry" "$DEFAULT_GIT_URL" > /dev/null 2>&1); then
+            echo "❌ missing source accepted by $f"
+            exit 1
+        fi
+    done
+    git -C "$ARTIFACTS_SOURCE_DIR" checkout -q --detach "$consumer_sha"
 
     # Case 2 & 3: non-master refs and non-(linux/amd64 release) never build consumer or test-images.
     local cases=(
