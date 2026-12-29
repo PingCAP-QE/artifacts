@@ -295,19 +295,6 @@ image_copy_rules:
       dest_repositories:
         - gcr.io/pingcap-public/dbaas/dm
         - docker.io/pingcap/dm-enterprise
-  us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tiflow/images/tiflow:
-    - description: delivery the trunk branch extractly images.
-      tags_regex:
-        - ^master-[0-9a-f]+$
-      dest_repositories:
-        - gcr.io/pingcap-public/tidbcloud/tiflow
-    - <<: *sync_trunk_community
-      dest_repositories:
-        - gcr.io/pingcap-public/tidbcloud/tiflow
-      constant_tags: [latest]
-    - <<: *sync_ga_community
-      dest_repositories:
-        - gcr.io/pingcap-public/tidbcloud/tiflow
   us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tiflow/images/sync-diff-inspector:
     - <<: *sync_trunk_community
       dest_repositories:
