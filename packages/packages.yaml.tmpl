@@ -3787,6 +3787,29 @@ components:
             - script: |
                 export GOPRIVATE=github.com/tidbcloud/*,github.com/pingcap-inc/*
                 SWAGGER=0 DASHBOARD=0 make build
+                for binary in pd-server pd-ctl pd-recover; do
+                  artifact="bin/$binary"
+                  if ! test -x "$artifact"; then
+                    echo "missing PD artifact: $artifact" >&2
+                    exit 1
+                  fi
+                  if ! metadata=$(go version -m "$artifact"); then
+                    echo "cannot inspect PD artifact dependencies: $artifact" >&2
+                    exit 1
+                  fi
+                  if printf '%s\n' "$metadata" | awk '
+                    $1 == "dep" && $2 == "github.com/grpc-ecosystem/grpc-gateway" {
+                      found = 1
+                    }
+                    END {
+                      if (found) exit 0
+                      exit 1
+                    }
+                  '; then
+                    echo "forbidden legacy grpc-gateway v1 dependency in $artifact" >&2
+                    exit 1
+                  fi
+                done
         artifacts:
           - name: "pd-cse-{{ .Release.version }}-{{ .Release.os }}-{{ .Release.arch }}.tar.gz"
             files:

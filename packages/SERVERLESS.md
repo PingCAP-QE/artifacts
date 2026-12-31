@@ -41,6 +41,11 @@ end in `_linux_amd64` or `_linux_arm64`. Both platform images must exist before 
 manifest without a platform suffix is published. A single-platform build can
 succeed with its platform image only. No Serverless package is delivered to TiUP.
 
+The `pd-cse` release step inspects `pd-server`, `pd-ctl`, and `pd-recover` with
+`go version -m` before publishing artifacts. A legacy
+`github.com/grpc-ecosystem/grpc-gateway` v1 dependency fails the build; the
+separate `/v2` module is allowed.
+
 Checkout and dependency downloads require a GitHub token authorized for the
 private source/modules. Tekton mounts the existing basic-auth secret at runtime;
 do not put tokens into build args, image layers or repository config. Go builders
