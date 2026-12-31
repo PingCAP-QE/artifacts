@@ -68,11 +68,13 @@ product mappings by `PingCAP-QE/ee-ops`, and formal distribution by
 `tidbcloud/docker-image-controller`. Native regional Qdrant, TiKV and TiFlash are
 outside this change.
 
-Serverless runtime bases are pinned by digest from `ghcr.io/pingcap-qe/bases`:
-`tidb-cse` server uses `tidb-base:v1.12.6`, `pd-cse` uses `pd-base:v1.12.6`, and
-`tidb-operator-cse` uses `pingcap-base:v1.12.6`. The `tidb-cse` BR, Dumpling and
-Lightning images still use `debian:bullseye-slim` by digest to preserve the
-upstream tool images' utilities and init process.
+Serverless runtime bases use versioned or digest-pinned upstream images:
+`tidb-cse` server uses `tidb-base:v2026.12.20-1.g3dfd1a2`,
+`tidb-operator-cse` uses `pingcap-base:v2026.12.20-1.g3dfd1a2`, and `pd-cse`
+uses a digest-pinned Debian Bookworm slim image defined by its product Dockerfile.
+The `tidb-cse` BR, Dumpling and Lightning images still use
+`debian:bullseye-slim` by digest to preserve the upstream tool images' utilities
+and init process.
 
 ## Native validation evidence
 
