@@ -53,7 +53,7 @@ RUN GOPROXY=${GOPROXY} make package -C /ws
 RUN /ws/bin/tidb-dashboard --version
 
 ########### stage: Final image
-FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.12.20-1.g3dfd1a2
+FROM ghcr.io/pingcap-qe/bases/pd-base:v2026.12.27-2.g1c002d1
 
 COPY --from=building /ws/bin/tidb-dashboard /tidb-dashboard
 
