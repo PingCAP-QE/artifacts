@@ -1,4 +1,4 @@
-ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tiflash-base:v2026.12.20-1.g3dfd1a2
+ARG BASE_IMG=ghcr.io/pingcap-qe/bases/tiflash-base:v2026.12.27-2.g1c002d1
 FROM $BASE_IMG
 ENV LD_LIBRARY_PATH=/tiflash
 COPY --chmod=755 tiflash /tiflash
