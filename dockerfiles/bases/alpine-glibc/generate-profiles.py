@@ -28,15 +28,15 @@ def profile_name(alpine, glibc_version):
 
 
 def build_args(alpine, entry):
-    args = [("ALPINE_VERSION", alpine)]
     if entry["target"] == "donor":
         if "donor" not in entry:
             raise SystemExit(f"glibc {entry['version']}: donor target requires 'donor'")
-        args.append(("GLIBC_IMAGE", entry["donor"]))
-    elif entry["target"] == "apk":
-        args.append(("GLIBC_VERSION", entry["version"]))
-    else:
+    elif entry["target"] != "apk":
         raise SystemExit(f"glibc {entry['version']}: unknown target {entry['target']!r}")
+
+    args = [("ALPINE_VERSION", alpine), ("GLIBC_VERSION", entry["version"])]
+    if entry["target"] == "donor":
+        args.append(("GLIBC_IMAGE", entry["donor"]))
     return args
 
 

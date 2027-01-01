@@ -26,7 +26,17 @@ FROM ${GLIBC_IMAGE} AS donor-src
 
 FROM alpine:${ALPINE_VERSION} AS donor
 
+ARG ALPINE_VERSION
+ARG GLIBC_VERSION=2.30
 ARG ALPINE_REPO
+
+LABEL org.opencontainers.image.source="https://github.com/PingCAP-QE/artifacts" \
+      org.opencontainers.image.title="alpine-glibc" \
+      org.opencontainers.image.description="Alpine ${ALPINE_VERSION} runtime with glibc ${GLIBC_VERSION} from a donor image" \
+      io.pingcap.alpine-glibc.alpine-version="${ALPINE_VERSION}" \
+      io.pingcap.alpine-glibc.glibc-version="${GLIBC_VERSION}" \
+      io.pingcap.alpine-glibc.glibc-source="frolvlad/alpine-glibc" \
+      io.pingcap.alpine-glibc.build-target="donor"
 
 COPY --from=donor-src /usr/glibc-compat /usr/glibc-compat
 COPY --from=donor-src /etc/nsswitch.conf /etc/nsswitch.conf
@@ -55,9 +65,18 @@ CMD ["/bin/sh"]
 
 FROM alpine:${ALPINE_VERSION} AS apk
 
+ARG ALPINE_VERSION
 ARG GLIBC_VERSION=2.36
 ARG TARGETARCH
 ARG ALPINE_REPO
+
+LABEL org.opencontainers.image.source="https://github.com/PingCAP-QE/artifacts" \
+      org.opencontainers.image.title="alpine-glibc" \
+      org.opencontainers.image.description="Alpine ${ALPINE_VERSION} runtime with glibc ${GLIBC_VERSION} installed from dalet-oss signed APKs" \
+      io.pingcap.alpine-glibc.alpine-version="${ALPINE_VERSION}" \
+      io.pingcap.alpine-glibc.glibc-version="${GLIBC_VERSION}" \
+      io.pingcap.alpine-glibc.glibc-source="dalet-oss/alpine-glibc" \
+      io.pingcap.alpine-glibc.build-target="apk"
 
 RUN set -eux; \
     if [ -n "${ALPINE_REPO}" ]; then \
