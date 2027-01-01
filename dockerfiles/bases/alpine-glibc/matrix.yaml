@@ -1,7 +1,6 @@
 # Source of truth for the alpine-glibc matrix.
 #
-# Phase 1 only publishes Alpine 3.22. To add 3.23/3.24, append them to
-# `alpine` and run `make generate` (Dockerfile and profiles stay unchanged).
+# Append Alpine minor versions here and run `make generate`.
 #
 # glibc sources:
 #   2.30-2.35: frolvlad donor image (sgerrand recipe), amd64 only.
@@ -12,6 +11,7 @@
 
 alpine:
   - "3.22"
+  - "3.23"
 
 glibc:
   - version: "2.30"

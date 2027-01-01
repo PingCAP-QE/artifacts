@@ -3,8 +3,11 @@
 Alpine base images with glibc, published as a matrix of
 Alpine version x glibc version.
 
-Phase 1 covers **Alpine 3.22**; 3.23 and 3.24 are added later by
-appending one line to `matrix.yaml`.
+| Alpine | amd64 only (glibc 2.30–2.35) | amd64 + arm64 (glibc 2.36–2.44) | Platform images |
+| --- | ---: | ---: | ---: |
+| 3.22 | 6 tags | 9 tags | 24 |
+| 3.23 | 6 tags | 9 tags | 24 |
+| Total | 12 tags | 18 tags | 48 |
 
 ## Sources
 
