@@ -45,6 +45,7 @@ RUN set -eux; \
     if [ -n "${ALPINE_REPO}" ]; then \
       sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_REPO}|" /etc/apk/repositories; \
     fi; \
+    apk upgrade --no-cache; \
     case "$(apk --print-arch)" in \
       x86_64)  mkdir -p /lib64; \
                ln -sf /usr/glibc-compat/lib/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2; \
@@ -82,6 +83,7 @@ RUN set -eux; \
     if [ -n "${ALPINE_REPO}" ]; then \
       sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_REPO}|" /etc/apk/repositories; \
     fi; \
+    apk upgrade --no-cache; \
     apk add --no-cache --virtual .glibc-deps curl ca-certificates; \
     case "${GLIBC_VERSION}" in \
       2.3[0-5]) echo "use the donor target for glibc <= 2.35" >&2; exit 1 ;; \
